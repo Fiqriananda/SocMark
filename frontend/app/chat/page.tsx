@@ -13,6 +13,7 @@ import {
 } from "../lib/api";
 import { Icon } from "./ChatIcons";
 import { INITIAL_THREADS, type ChatMessage, type OfferStatus, type Thread } from "./mockData";
+import "./chat.css";
 
 const AI_THREAD_ID = "thread-socmark-ai";
 
@@ -283,7 +284,7 @@ export default function ChatPage() {
     <div className="flex w-full flex-1 flex-col bg-slate-50 font-sans text-slate-900">
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed top-20 right-4 z-50 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900 shadow-md">
+        <div className="chat-toast fixed top-20 right-4 z-50 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900 shadow-md">
           <Icon name="check-circle" className="h-4 w-4 text-emerald-600" />
           <span>{toast}</span>
         </div>
@@ -300,13 +301,13 @@ export default function ChatPage() {
             <header className="sidebar-header border-b border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-xl font-bold tracking-tight text-slate-900">Messages</h2>
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+                <div className="chat-escrow-pill flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
                   <Icon name="shield" className="h-3.5 w-3.5 text-emerald-600" />
                   <span>Escrow Safe</span>
                 </div>
               </div>
               <div className="search-chat-wrapper relative mt-3">
-                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                <div className="search-icon-wrap pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
                   <Icon name="search" className="search-icon h-4 w-4 text-slate-400" />
                 </div>
                 <input
@@ -352,8 +353,11 @@ export default function ChatPage() {
                           <time className="convo-time text-[10px] text-slate-400">{thread.lastTime}</time>
                         </div>
                         <p className="convo-snippet mt-1 truncate text-xs text-slate-500">{thread.lastSnippet}</p>
-                        <div className="mt-2 flex items-center justify-between gap-1">
-                          <span className="truncate text-[10px] text-indigo-600 font-medium">🏷️ {thread.product.title}</span>
+                        <div className="convo-bottom-row mt-2 flex items-center justify-between gap-1">
+                          <span className="inline-flex items-center gap-1 truncate text-[10px] text-indigo-600 font-medium">
+                            <Icon name="tag" className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{thread.product.title}</span>
+                          </span>
                           {thread.offerBadge && (
                             <span className="badge-offer-status shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-bold text-emerald-800">
                               {thread.offerBadge.label}
@@ -376,7 +380,7 @@ export default function ChatPage() {
           >
             {/* Room Header */}
             <header className="chat-room-header border-b border-slate-200 bg-white">
-              <div className="flex items-center justify-between px-4 py-3">
+              <div className="chat-room-top flex items-center justify-between px-4 py-3">
                 <div className="recipient-profile flex items-center gap-3">
                   <button onClick={() => setIsMobileOpen(false)} className="rounded-lg p-1 text-slate-500 md:hidden">
                     <Icon name="arrow-left" className="h-5 w-5" />
@@ -396,7 +400,7 @@ export default function ChatPage() {
                 {!isAiThread && (
                   <Link
                     href={`/products/${activeThread.product.slug}`}
-                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="chat-view-product-btn rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     View Product
                   </Link>
@@ -477,7 +481,7 @@ export default function ChatPage() {
                           </div>
                         )}
                         {msg.offer.status === "pending" && (
-                          <div className="border-t border-amber-100 bg-amber-50/80 px-3.5 py-2 text-[11px] font-semibold text-amber-800 flex items-center gap-1.5">
+                          <div className="offer-pending-bar border-t border-amber-100 bg-amber-50/80 px-3.5 py-2 text-[11px] font-semibold text-amber-800 flex items-center gap-1.5">
                             <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
                             <span>Menunggu respon penjual...</span>
                           </div>
@@ -497,18 +501,18 @@ export default function ChatPage() {
                         {msg.authRequiredForOrder && (
                           <Link
                             href="/login"
-                            className="mt-2 inline-flex rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                            className="chat-ai-signin mt-2 inline-flex rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
                           >
                             Sign in to check orders
                           </Link>
                         )}
                         {msg.aiProducts && msg.aiProducts.length > 0 && (
-                          <ul className="mt-2 space-y-1.5">
+                          <ul className="chat-ai-link-list mt-2 space-y-1.5">
                             {msg.aiProducts.slice(0, 3).map((product) => (
                               <li key={product.id}>
                                 <Link
                                   href={`/products/${product.slug}`}
-                                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40"
+                                  className="chat-ai-link-card flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40"
                                 >
                                   <span className="truncate font-semibold">{product.title}</span>
                                   <span className="shrink-0 font-bold text-indigo-700">${product.basePrice.toFixed(2)}</span>
@@ -518,12 +522,12 @@ export default function ChatPage() {
                           </ul>
                         )}
                         {msg.aiOrders && msg.aiOrders.length > 0 && (
-                          <ul className="mt-2 space-y-1.5">
+                          <ul className="chat-ai-link-list mt-2 space-y-1.5">
                             {msg.aiOrders.slice(0, 2).map((order) => (
                               <li key={order.id}>
                                 <Link
                                   href="/orders"
-                                  className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900 hover:bg-emerald-100/70"
+                                  className="chat-ai-link-card flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900 hover:bg-emerald-100/70"
                                 >
                                   <span className="truncate font-semibold">
                                     #{order.orderNumber} · {order.status}
@@ -545,7 +549,7 @@ export default function ChatPage() {
               })}
               {isAiReplying && isAiThread && (
                 <div role="status" aria-live="polite" className="flex justify-start">
-                  <div className="rounded-2xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-500">
+                  <div className="chat-ai-thinking rounded-2xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-500">
                     Thinking...
                   </div>
                 </div>
@@ -600,7 +604,7 @@ export default function ChatPage() {
                     type="button"
                     disabled={isSuggestingReply}
                     onClick={() => void handleSellerAssist()}
-                    className="shrink-0 flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                    className="btn-ai-reply shrink-0 flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
                   >
                     <SparklesSvg className="h-3.5 w-3.5" />
                     <span>{isSuggestingReply ? "Drafting..." : "AI Reply"}</span>
