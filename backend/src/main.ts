@@ -27,6 +27,7 @@ async function bootstrap() {
     .addTag('Shoppable Content & Posts', 'Endpoints for shoppable video reels, feed discovery, interactive product tags, and likes')
     .addTag('Multi-Merchant Shopping Cart', 'Zero-click cart additions with creator attribution tracking')
     .addTag('AI Assistant Bot', 'LLM-powered shopping recommendations, escrow Q&A, and seller drafting')
+    .addTag('Admin', 'RBAC-protected admin user management, merchant KYC review, dispute resolution, and platform stats')
     .addBearerAuth(
       {
         type: 'http',
