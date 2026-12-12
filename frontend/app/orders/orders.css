@@ -786,9 +786,8 @@
   font-weight: 700;
 }
 
+.dispute-modal input,
 .dispute-modal textarea {
-  min-height: 112px;
-  resize: vertical;
   padding: 11px;
   border: 1px solid #dce2eb;
   border-radius: 8px;
@@ -798,10 +797,21 @@
   line-height: 1.5;
 }
 
+.dispute-modal input {
+  margin-bottom: 12px;
+}
+
+.dispute-modal textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+
+.dispute-modal input::placeholder,
 .dispute-modal textarea::placeholder {
   color: #9aa4b2;
 }
 
+.dispute-modal input:focus-visible,
 .dispute-modal textarea:focus-visible {
   border-color: #5274b4;
   outline: 3px solid rgb(82 116 180 / 15%);
