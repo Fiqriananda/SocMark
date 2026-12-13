@@ -290,13 +290,21 @@ export class AdminService {
 
     if (dto.decision === 'APPROVED') {
       const result = await this.prisma.$transaction(async (tx) => {
-        const updatedKyc = await tx.merchantKyc.update({
-          where: { id: kycId },
+        const updated = await tx.merchantKyc.updateMany({
+          where: { id: kycId, status: 'PENDING' },
           data: {
             status: 'APPROVED',
             reviewedBy: adminId,
             rejectionReason: null,
           },
+        });
+
+        if (updated.count === 0) {
+          throw new ConflictException('Pengajuan KYC sudah ditinjau oleh admin lain');
+        }
+
+        const updatedKyc = await tx.merchantKyc.findUnique({
+          where: { id: kycId },
         });
 
         const userRole = await tx.userRole.upsert({
@@ -337,7 +345,7 @@ export class AdminService {
           },
         });
 
-        return { kyc: updatedKyc, userRole, shop };
+        return { kyc: updatedKyc ?? { ...kyc, status: 'APPROVED', reviewedBy: adminId, rejectionReason: null }, userRole, shop };
       });
 
       return {
@@ -359,14 +367,18 @@ export class AdminService {
     const rejectionReason = dto.rejectionReason!.trim();
 
     const updatedKyc = await this.prisma.$transaction(async (tx) => {
-      const kycRecord = await tx.merchantKyc.update({
-        where: { id: kycId },
+      const updated = await tx.merchantKyc.updateMany({
+        where: { id: kycId, status: 'PENDING' },
         data: {
           status: 'REJECTED',
           reviewedBy: adminId,
           rejectionReason,
         },
       });
+
+      if (updated.count === 0) {
+        throw new ConflictException('Pengajuan KYC sudah ditinjau oleh admin lain');
+      }
 
       await tx.userRole.updateMany({
         where: {
@@ -378,7 +390,11 @@ export class AdminService {
         },
       });
 
-      return kycRecord;
+      const kycRecord = await tx.merchantKyc.findUnique({
+        where: { id: kycId },
+      });
+
+      return kycRecord ?? { ...kyc, status: 'REJECTED', reviewedBy: adminId, rejectionReason };
     });
 
     return {
@@ -419,10 +435,20 @@ export class AdminService {
       : PaymentStatus.released_to_seller;
 
     const result = await this.prisma.$transaction(async (tx) => {
-      const updatedOrder = await tx.order.update({
-        where: { id: orderId },
+      const updated = await tx.order.updateMany({
+        where: { id: orderId, status: OrderStatus.disputed },
         data: { status: nextOrderStatus },
       });
+
+      if (updated.count === 0) {
+        throw new ConflictException('Dispute order ini sudah diselesaikan oleh admin lain');
+      }
+
+      const updatedOrder =
+        (await tx.order.findUnique({ where: { id: orderId } })) ?? {
+          ...order,
+          status: nextOrderStatus,
+        };
 
       let updatedEscrow = order.escrowTransaction;
       if (order.escrowTransaction) {

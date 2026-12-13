@@ -29,11 +29,11 @@ describe('AdminService', () => {
   let merchantKycFindMany: ReturnType<typeof vi.fn>;
   let merchantKycCount: ReturnType<typeof vi.fn>;
   let merchantKycFindUnique: ReturnType<typeof vi.fn>;
-  let merchantKycUpdate: ReturnType<typeof vi.fn>;
+  let merchantKycUpdateMany: ReturnType<typeof vi.fn>;
   let shopCount: ReturnType<typeof vi.fn>;
   let shopUpsert: ReturnType<typeof vi.fn>;
   let orderFindUnique: ReturnType<typeof vi.fn>;
-  let orderUpdate: ReturnType<typeof vi.fn>;
+  let orderUpdateMany: ReturnType<typeof vi.fn>;
   let orderGroupBy: ReturnType<typeof vi.fn>;
   let orderCount: ReturnType<typeof vi.fn>;
   let escrowUpdate: ReturnType<typeof vi.fn>;
@@ -51,11 +51,11 @@ describe('AdminService', () => {
     merchantKycFindMany = vi.fn();
     merchantKycCount = vi.fn();
     merchantKycFindUnique = vi.fn();
-    merchantKycUpdate = vi.fn();
+    merchantKycUpdateMany = vi.fn();
     shopCount = vi.fn();
     shopUpsert = vi.fn();
     orderFindUnique = vi.fn();
-    orderUpdate = vi.fn();
+    orderUpdateMany = vi.fn();
     orderGroupBy = vi.fn();
     orderCount = vi.fn();
     escrowUpdate = vi.fn();
@@ -64,9 +64,9 @@ describe('AdminService', () => {
     const txClient = {
       user: { findUnique: userFindUnique, update: userUpdate },
       userRole: { upsert: userRoleUpsert, updateMany: userRoleUpdateMany },
-      merchantKyc: { update: merchantKycUpdate },
+      merchantKyc: { updateMany: merchantKycUpdateMany, findUnique: merchantKycFindUnique },
       shop: { upsert: shopUpsert },
-      order: { update: orderUpdate },
+      order: { updateMany: orderUpdateMany, findUnique: orderFindUnique },
       escrowTransaction: { update: escrowUpdate },
     };
 
@@ -87,12 +87,12 @@ describe('AdminService', () => {
         findMany: merchantKycFindMany,
         count: merchantKycCount,
         findUnique: merchantKycFindUnique,
-        update: merchantKycUpdate,
+        updateMany: merchantKycUpdateMany,
       },
       shop: { count: shopCount, upsert: shopUpsert },
       order: {
         findUnique: orderFindUnique,
-        update: orderUpdate,
+        updateMany: orderUpdateMany,
         groupBy: orderGroupBy,
         count: orderCount,
       },
@@ -272,22 +272,24 @@ describe('AdminService', () => {
 
   describe('reviewKyc', () => {
     it('approves KYC inside prisma.$transaction and activates MERCHANT role + provisions Shop', async () => {
-      merchantKycFindUnique.mockResolvedValue({
-        id: 'kyc-1',
-        userId: 'u-2',
-        storeName: 'Sunday Supply',
-        storeSlug: 'sunday-supply',
-        status: 'PENDING',
-      });
-      merchantKycUpdate.mockResolvedValue({
-        id: 'kyc-1',
-        userId: 'u-2',
-        storeName: 'Sunday Supply',
-        storeSlug: 'sunday-supply',
-        status: 'APPROVED',
-        reviewedBy: 'admin-1',
-        rejectionReason: null,
-      });
+      merchantKycFindUnique
+        .mockResolvedValueOnce({
+          id: 'kyc-1',
+          userId: 'u-2',
+          storeName: 'Sunday Supply',
+          storeSlug: 'sunday-supply',
+          status: 'PENDING',
+        })
+        .mockResolvedValueOnce({
+          id: 'kyc-1',
+          userId: 'u-2',
+          storeName: 'Sunday Supply',
+          storeSlug: 'sunday-supply',
+          status: 'APPROVED',
+          reviewedBy: 'admin-1',
+          rejectionReason: null,
+        });
+      merchantKycUpdateMany.mockResolvedValue({ count: 1 });
       userRoleUpsert.mockResolvedValue({ userId: 'u-2', roleId: 'MERCHANT', status: 'ACTIVE' });
       shopUpsert.mockResolvedValue({
         id: 'shop-1',
@@ -299,8 +301,8 @@ describe('AdminService', () => {
       const result = await service.reviewKyc('kyc-1', 'admin-1', { decision: 'APPROVED' });
 
       expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(merchantKycUpdate).toHaveBeenCalledWith({
-        where: { id: 'kyc-1' },
+      expect(merchantKycUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'kyc-1', status: 'PENDING' },
         data: { status: 'APPROVED', reviewedBy: 'admin-1', rejectionReason: null },
       });
       expect(userRoleUpsert).toHaveBeenCalledWith({
@@ -326,22 +328,24 @@ describe('AdminService', () => {
     });
 
     it('rejects KYC with rejectionReason and marks MERCHANT role as REJECTED', async () => {
-      merchantKycFindUnique.mockResolvedValue({
-        id: 'kyc-1',
-        userId: 'u-2',
-        storeName: 'Sunday Supply',
-        storeSlug: 'sunday-supply',
-        status: 'PENDING',
-      });
-      merchantKycUpdate.mockResolvedValue({
-        id: 'kyc-1',
-        userId: 'u-2',
-        storeName: 'Sunday Supply',
-        storeSlug: 'sunday-supply',
-        status: 'REJECTED',
-        reviewedBy: 'admin-1',
-        rejectionReason: 'KTP tidak terbaca',
-      });
+      merchantKycFindUnique
+        .mockResolvedValueOnce({
+          id: 'kyc-1',
+          userId: 'u-2',
+          storeName: 'Sunday Supply',
+          storeSlug: 'sunday-supply',
+          status: 'PENDING',
+        })
+        .mockResolvedValueOnce({
+          id: 'kyc-1',
+          userId: 'u-2',
+          storeName: 'Sunday Supply',
+          storeSlug: 'sunday-supply',
+          status: 'REJECTED',
+          reviewedBy: 'admin-1',
+          rejectionReason: 'KTP tidak terbaca',
+        });
+      merchantKycUpdateMany.mockResolvedValue({ count: 1 });
 
       const result = await service.reviewKyc('kyc-1', 'admin-1', {
         decision: 'REJECTED',
@@ -349,8 +353,8 @@ describe('AdminService', () => {
       });
 
       expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(merchantKycUpdate).toHaveBeenCalledWith({
-        where: { id: 'kyc-1' },
+      expect(merchantKycUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'kyc-1', status: 'PENDING' },
         data: {
           status: 'REJECTED',
           reviewedBy: 'admin-1',
@@ -377,16 +381,36 @@ describe('AdminService', () => {
         service.reviewKyc('kyc-1', 'admin-1', { decision: 'APPROVED' }),
       ).rejects.toThrow(ConflictException);
     });
+
+    it('throws ConflictException and skips role/shop upsert on concurrent KYC review race', async () => {
+      merchantKycFindUnique.mockResolvedValue({
+        id: 'kyc-1',
+        userId: 'u-2',
+        storeName: 'Sunday Supply',
+        storeSlug: 'sunday-supply',
+        status: 'PENDING',
+      });
+      merchantKycUpdateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.reviewKyc('kyc-1', 'admin-1', { decision: 'APPROVED' }),
+      ).rejects.toThrow(ConflictException);
+
+      expect(userRoleUpsert).not.toHaveBeenCalled();
+      expect(shopUpsert).not.toHaveBeenCalled();
+    });
   });
 
   describe('resolveDispute', () => {
     it('refunds buyer and cancels order for REFUND_BUYER', async () => {
-      orderFindUnique.mockResolvedValue({
-        id: 'ord-1',
-        status: OrderStatus.disputed,
-        escrowTransaction: { id: 'esc-1', orderId: 'ord-1', paymentStatus: PaymentStatus.in_escrow },
-      });
-      orderUpdate.mockResolvedValue({ id: 'ord-1', status: OrderStatus.cancelled });
+      orderFindUnique
+        .mockResolvedValueOnce({
+          id: 'ord-1',
+          status: OrderStatus.disputed,
+          escrowTransaction: { id: 'esc-1', orderId: 'ord-1', paymentStatus: PaymentStatus.in_escrow },
+        })
+        .mockResolvedValueOnce({ id: 'ord-1', status: OrderStatus.cancelled });
+      orderUpdateMany.mockResolvedValue({ count: 1 });
       escrowUpdate.mockResolvedValue({ id: 'esc-1', paymentStatus: PaymentStatus.refunded });
 
       const result = await service.resolveDispute('ord-1', {
@@ -395,8 +419,8 @@ describe('AdminService', () => {
       });
 
       expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(orderUpdate).toHaveBeenCalledWith({
-        where: { id: 'ord-1' },
+      expect(orderUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'ord-1', status: OrderStatus.disputed },
         data: { status: OrderStatus.cancelled },
       });
       expect(escrowUpdate).toHaveBeenCalledWith({
@@ -408,12 +432,14 @@ describe('AdminService', () => {
     });
 
     it('releases escrow to seller and completes order for RELEASE_TO_SELLER', async () => {
-      orderFindUnique.mockResolvedValue({
-        id: 'ord-2',
-        status: OrderStatus.disputed,
-        escrowTransaction: { id: 'esc-2', orderId: 'ord-2', paymentStatus: PaymentStatus.in_escrow },
-      });
-      orderUpdate.mockResolvedValue({ id: 'ord-2', status: OrderStatus.completed });
+      orderFindUnique
+        .mockResolvedValueOnce({
+          id: 'ord-2',
+          status: OrderStatus.disputed,
+          escrowTransaction: { id: 'esc-2', orderId: 'ord-2', paymentStatus: PaymentStatus.in_escrow },
+        })
+        .mockResolvedValueOnce({ id: 'ord-2', status: OrderStatus.completed });
+      orderUpdateMany.mockResolvedValue({ count: 1 });
       escrowUpdate.mockResolvedValue({
         id: 'esc-2',
         paymentStatus: PaymentStatus.released_to_seller,
@@ -425,8 +451,8 @@ describe('AdminService', () => {
       });
 
       expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(orderUpdate).toHaveBeenCalledWith({
-        where: { id: 'ord-2' },
+      expect(orderUpdateMany).toHaveBeenCalledWith({
+        where: { id: 'ord-2', status: OrderStatus.disputed },
         data: { status: OrderStatus.completed },
       });
       expect(escrowUpdate).toHaveBeenCalledWith({
@@ -438,6 +464,21 @@ describe('AdminService', () => {
       });
       expect(result.order.status).toBe(OrderStatus.completed);
       expect(result.escrowTransaction?.paymentStatus).toBe(PaymentStatus.released_to_seller);
+    });
+
+    it('throws ConflictException and skips escrow update on concurrent dispute resolution race', async () => {
+      orderFindUnique.mockResolvedValue({
+        id: 'ord-race',
+        status: OrderStatus.disputed,
+        escrowTransaction: { id: 'esc-r', orderId: 'ord-race', paymentStatus: PaymentStatus.in_escrow },
+      });
+      orderUpdateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.resolveDispute('ord-race', { resolution: 'REFUND_BUYER' }),
+      ).rejects.toThrow(ConflictException);
+
+      expect(escrowUpdate).not.toHaveBeenCalled();
     });
 
     it('throws BadRequestException when order is not disputed', async () => {

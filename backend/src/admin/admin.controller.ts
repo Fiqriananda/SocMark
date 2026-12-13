@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Query,
   UseGuards,
@@ -59,7 +60,7 @@ export class AdminController {
   @ApiResponse({ status: 403, description: 'Forbidden — ADMIN role required' })
   @ApiResponse({ status: 404, description: 'User not found' })
   updateUserStatus(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateUserStatusDto,
   ) {
     return this.adminService.updateUserStatus(id, dto);
@@ -73,7 +74,7 @@ export class AdminController {
   @ApiResponse({ status: 403, description: 'Forbidden — ADMIN role required' })
   @ApiResponse({ status: 404, description: 'User not found' })
   updateUserRoles(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateUserRolesDto,
   ) {
     return this.adminService.updateUserRoles(id, dto);
@@ -100,7 +101,7 @@ export class AdminController {
   @ApiResponse({ status: 404, description: 'KYC application not found' })
   @ApiResponse({ status: 409, description: 'KYC application already reviewed' })
   reviewKyc(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() admin: AuthenticatedAdmin,
     @Body() dto: ReviewKycDto,
   ) {
@@ -117,7 +118,7 @@ export class AdminController {
   @ApiResponse({ status: 403, description: 'Forbidden — ADMIN role required' })
   @ApiResponse({ status: 404, description: 'Order not found' })
   resolveDispute(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ResolveDisputeDto,
   ) {
     return this.adminService.resolveDispute(id, dto);
