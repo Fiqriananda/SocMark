@@ -17,6 +17,9 @@ describe('UsersService', () => {
       deleteMany: ReturnType<typeof vi.fn>;
       count: ReturnType<typeof vi.fn>;
     };
+    post: {
+      aggregate: ReturnType<typeof vi.fn>;
+    };
   };
 
   const userAId = '11111111-1111-4111-8111-111111111111';
@@ -95,6 +98,9 @@ describe('UsersService', () => {
         deleteMany: vi.fn(),
         count: vi.fn(),
       },
+      post: {
+        aggregate: vi.fn().mockResolvedValue({ _sum: { likesCount: 200 } }),
+      },
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -119,9 +125,10 @@ describe('UsersService', () => {
       );
     });
 
-    it('returns safe public profile without leaking sensitive fields and includes isFollowing', async () => {
+    it('returns safe public profile without leaking sensitive fields and aggregates totalLikes across all posts', async () => {
       prisma.user.findUnique.mockResolvedValue(mockPublicUserRecord);
       prisma.userFollows.findUnique.mockResolvedValue({ followerId: userAId });
+      prisma.post.aggregate.mockResolvedValue({ _sum: { likesCount: 1450 } });
 
       const result = await service.getPublicProfile('creator_jane', userAId);
 
@@ -129,12 +136,16 @@ describe('UsersService', () => {
       expect(queryArgs.select.passwordHash).toBeUndefined();
       expect(queryArgs.select.email).toBeUndefined();
       expect(queryArgs.select.resetToken).toBeUndefined();
+      expect(prisma.post.aggregate).toHaveBeenCalledWith({
+        where: { userId: userBId },
+        _sum: { likesCount: true },
+      });
 
       expect(result.username).toBe('creator_jane');
       expect(result.followersCount).toBe(340);
       expect(result.followingCount).toBe(25);
       expect(result.postsCount).toBe(2);
-      expect(result.totalLikes).toBe(200);
+      expect(result.totalLikes).toBe(1450);
       expect(result.isFollowing).toBe(true);
       expect(result.isOwnProfile).toBe(false);
       expect(result.shop?.ratingAvg).toBe(4.95);
