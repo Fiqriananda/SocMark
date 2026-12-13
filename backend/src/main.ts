@@ -71,7 +71,8 @@ async function bootstrap() {
     .addTag('Users', 'User profiles, follow graph, and account settings')
     .addTag('Admin', 'RBAC-protected admin user management, merchant KYC review, dispute resolution, and platform stats')
     .addTag('AI Assistant Bot', 'LLM-powered shopping recommendations, escrow Q&A, and seller drafting')
-    .addTag('Admin', 'RBAC-protected admin user management, merchant KYC review, dispute resolution, and platform stats')
+    .addTag('Direct Messaging & Offers', 'Buyer-seller conversations, real-time messages, and product price bargain offers')
+    .addTag('User Profiles & Social Graph', 'Public and authenticated user profiles, creator info, and follow/unfollow relationships')
     .addBearerAuth(
       {
         type: 'http',
