@@ -1,788 +1,1282 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import Footer from "../components/Footer";
+import { useAuth } from "../context/AuthContext";
+import { apiFetch } from "../lib/api";
+import "./admin.css";
 
-interface User {
+type AccountStatus = "active" | "suspended" | "pending_verification";
+type AdminTab = "users" | "kyc" | "disputes";
+type KycStatus = "PENDING" | "APPROVED" | "REJECTED";
+type DisputeResolution = "REFUND_BUYER" | "RELEASE_TO_SELLER";
+
+const ALL_ROLES = [
+  { id: "REGULAR_USER", label: "Regular User" },
+  { id: "CONTENT_CREATOR", label: "Content Creator" },
+  { id: "MERCHANT", label: "Merchant" },
+  { id: "ADMIN", label: "Admin" },
+] as const;
+
+interface AdminUserRole {
   id: string;
-  name: string;
+  roleId: string;
+  status: string;
+  grantedAt: string;
+  role?: { id: string; name: string } | null;
+}
+
+interface AdminUser {
+  id: string;
   username: string;
   email: string;
-  role: "admin" | "reseller" | "member";
-  status: "active" | "inactive";
-  apiKey: string;
-  color: string;
+  displayName: string;
+  status: AccountStatus;
+  isVerified: boolean;
+  createdAt: string;
+  userRoles: AdminUserRole[];
+  shop?: { id: string; shopName: string; slug: string } | null;
 }
 
-const COLORS = [
-  "#52705f",
-  "#c65b83",
-  "#c28b35",
-  "#43815a",
-  "#3385a5",
-  "#8060a8",
-  "#b64a3b",
-  "#3f8d83",
-];
-
-function genKey(): string {
-  return `sk_${Array.from({ length: 28 }, () =>
-    Math.random().toString(36)[2]
-  ).join("")}`;
+interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
 }
 
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((word) => word[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
+interface AdminStats {
+  totalUsers: number;
+  activeShops: number;
+  totalOrders: number;
+  ordersByStatus: Record<string, number>;
+  totalEscrowVolume: number;
+  pendingKycCount: number;
+  openDisputes: number;
 }
 
-const INITIAL_USERS: User[] = [
-  { id: "USR001", name: "Grace Nakamura", username: "gracemark", email: "grace@socmark.id", role: "admin", status: "active", apiKey: genKey(), color: "#52705f" },
-  { id: "USR002", name: "Bima Santoso", username: "bimasnt", email: "bima@socmark.id", role: "reseller", status: "active", apiKey: genKey(), color: "#c28b35" },
-  { id: "USR003", name: "Laila Putri", username: "laila_p", email: "laila@socmark.id", role: "member", status: "active", apiKey: genKey(), color: "#43815a" },
-  { id: "USR004", name: "Dimas Arief", username: "dimasarief", email: "dimas@socmark.id", role: "reseller", status: "inactive", apiKey: genKey(), color: "#3385a5" },
-  { id: "USR005", name: "Sari Wulandari", username: "sariwulan", email: "sari@socmark.id", role: "member", status: "active", apiKey: genKey(), color: "#c65b83" },
-  { id: "USR006", name: "Reza Firmansyah", username: "rezafirman", email: "reza@socmark.id", role: "admin", status: "active", apiKey: genKey(), color: "#8060a8" },
-  { id: "USR007", name: "Nadia Kusuma", username: "nadiakusuma", email: "nadia@socmark.id", role: "member", status: "inactive", apiKey: genKey(), color: "#b64a3b" },
-  { id: "USR008", name: "Fajar Nugroho", username: "fajarnug", email: "fajar@socmark.id", role: "reseller", status: "active", apiKey: genKey(), color: "#3f8d83" },
-  { id: "USR009", name: "Citra Ayu", username: "citraayu", email: "citra@socmark.id", role: "member", status: "active", apiKey: genKey(), color: "#c28b35" },
-  { id: "USR010", name: "Hendra Wijaya", username: "hendrawj", email: "hendra@socmark.id", role: "reseller", status: "active", apiKey: genKey(), color: "#52705f" },
-  { id: "USR011", name: "Putri Rahayu", username: "putrirahay", email: "putri@socmark.id", role: "member", status: "inactive", apiKey: genKey(), color: "#43815a" },
-  { id: "USR012", name: "Andi Prasetyo", username: "andipras", email: "andi@socmark.id", role: "admin", status: "active", apiKey: genKey(), color: "#c65b83" },
-];
+interface AdminKycItem {
+  id: string;
+  userId: string;
+  storeName: string;
+  storeSlug: string;
+  bankAccount?: { bankName?: string | null; holderName?: string | null } | null;
+  warehouseAddress?: Record<string, unknown> | null;
+  documents?: Record<string, unknown> | unknown[] | null;
+  status: KycStatus;
+  rejectionReason?: string | null;
+  reviewedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  user?: {
+    id: string;
+    username: string;
+    email: string;
+    displayName: string;
+    status: AccountStatus;
+  } | null;
+  reviewer?: {
+    id: string;
+    username: string;
+    displayName: string;
+  } | null;
+}
+
+interface ResolvedDisputeResult {
+  message: string;
+  resolution: DisputeResolution;
+  note: string | null;
+  order: { id: string; orderNumber?: string; status: string };
+  escrowTransaction?: { id: string; paymentStatus: string } | null;
+}
+
+class AdminRequestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function adminApiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Active-Role", "ADMIN");
+
+  let response: Response;
+  try {
+    response = await apiFetch(path, { ...init, headers });
+  } catch {
+    throw new AdminRequestError("Cannot reach the backend server. Please check your connection.", 0);
+  }
+
+  const data = (await response.json().catch(() => null)) as
+    | { message?: string | string[] }
+    | null;
+
+  if (!response.ok) {
+    const message = Array.isArray(data?.message)
+      ? data.message.join(", ")
+      : data?.message || `Request failed (${response.status})`;
+    throw new AdminRequestError(message, response.status);
+  }
+
+  return data as T;
+}
+
+function formatCurrency(amount: number): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
+function formatDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "-";
+  return date.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function getInitials(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "U"
+  );
+}
+
+function statusClass(status: AccountStatus): string {
+  if (status === "active") return "is-active";
+  if (status === "suspended") return "is-suspended";
+  return "is-pending";
+}
+
+function kycClass(status: KycStatus): string {
+  if (status === "APPROVED") return "is-approved";
+  if (status === "REJECTED") return "is-rejected";
+  return "is-pending";
+}
 
 export default function AdminPage() {
-  const [users, setUsers] = useState<User[]>(INITIAL_USERS);
-  const [nextIdNum, setNextIdNum] = useState(13);
-  const [searchQuery, setSearchQuery] = useState("");
+  const { status: authStatus, user: sessionUser } = useAuth();
+  const [activeTab, setActiveTab] = useState<AdminTab>("users");
+  const [adminCheckStatus, setAdminCheckStatus] = useState<"checking" | "allowed" | "denied">("checking");
+  const [adminCheckNonce, setAdminCheckNonce] = useState(0);
+  const [accessDenied, setAccessDenied] = useState<{ code: number; message: string } | null>(null);
+
+  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState("");
+  const [statsReloadNonce, setStatsReloadNonce] = useState(0);
+
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [usersMeta, setUsersMeta] = useState<PaginationMeta>({
+    page: 1,
+    limit: 12,
+    total: 0,
+    totalPages: 1,
+  });
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError, setUsersError] = useState("");
+  const [usersReloadNonce, setUsersReloadNonce] = useState(0);
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"" | AccountStatus>("");
+  const [usersPage, setUsersPage] = useState(1);
 
-  // Modals state
-  const [isFormModalOpen, setIsFormModalOpen] = useState(false);
-  const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [formName, setFormName] = useState("");
-  const [formUsername, setFormUsername] = useState("");
-  const [formEmail, setFormEmail] = useState("");
-  const [formRole, setFormRole] = useState<"admin" | "reseller" | "member">("member");
-  const [formStatus, setFormStatus] = useState<"active" | "inactive">("active");
+  const [roleModalUser, setRoleModalUser] = useState<AdminUser | null>(null);
+  const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
+  const [savingRoles, setSavingRoles] = useState(false);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
 
-  const [deleteTargetUser, setDeleteTargetUser] = useState<User | null>(null);
+  const [kycItems, setKycItems] = useState<AdminKycItem[]>([]);
+  const [kycMeta, setKycMeta] = useState<PaginationMeta>({
+    page: 1,
+    limit: 12,
+    total: 0,
+    totalPages: 1,
+  });
+  const [kycLoading, setKycLoading] = useState(false);
+  const [kycError, setKycError] = useState("");
+  const [kycReloadNonce, setKycReloadNonce] = useState(0);
+  const [kycStatusFilter, setKycStatusFilter] = useState<"" | KycStatus>("PENDING");
+  const [kycPage, setKycPage] = useState(1);
+  const [reviewingKycId, setReviewingKycId] = useState<string | null>(null);
+  const [rejectModalKyc, setRejectModalKyc] = useState<AdminKycItem | null>(null);
+  const [rejectionReason, setRejectionReason] = useState("");
 
-  // Toast
+  const [disputeOrderId, setDisputeOrderId] = useState("");
+  const [disputeResolution, setDisputeResolution] = useState<DisputeResolution>("REFUND_BUYER");
+  const [disputeNote, setDisputeNote] = useState("");
+  const [resolvingDispute, setResolvingDispute] = useState(false);
+  const [disputeError, setDisputeError] = useState("");
+  const [disputeResult, setDisputeResult] = useState<ResolvedDisputeResult | null>(null);
+
   const [toast, setToast] = useState<{ message: string; type: "success" | "danger" } | null>(null);
 
-  const showToast = (message: string, type: "success" | "danger" = "success") => {
+  const showToast = useCallback((message: string, type: "success" | "danger" = "success") => {
     setToast({ message, type });
-  };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 2800);
-    return () => clearTimeout(timer);
+    const timer = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Keyboard Escape listener
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setIsFormModalOpen(false);
-        setDeleteTargetUser(null);
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+      setUsersPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setRoleModalUser(null);
+        setRejectModalKyc(null);
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Stats
-  const stats = useMemo(() => {
-    return {
-      total: users.length,
-      admin: users.filter((u) => u.role === "admin").length,
-      reseller: users.filter((u) => u.role === "reseller").length,
-      member: users.filter((u) => u.role === "member").length,
+  const handleAuthError = useCallback((err: unknown): boolean => {
+    if (err instanceof AdminRequestError && (err.status === 401 || err.status === 403)) {
+      setAccessDenied({
+        code: err.status,
+        message:
+          err.status === 401
+            ? "Please sign in with an administrator account to access this dashboard."
+            : "Your account does not hold the active ADMIN role required to access this panel.",
+      });
+      return true;
+    }
+    return false;
+  }, []);
+
+  const fetchStats = useCallback(() => {
+    setStatsLoading(true);
+    setStatsError("");
+    setStatsReloadNonce((n) => n + 1);
+  }, []);
+
+  const fetchUsers = useCallback(() => {
+    setUsersLoading(true);
+    setUsersError("");
+    setUsersReloadNonce((n) => n + 1);
+  }, []);
+
+  const fetchKyc = useCallback(() => {
+    setKycLoading(true);
+    setKycError("");
+    setKycReloadNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (authStatus !== "authenticated") return;
+    let cancelled = false;
+
+    async function verifyAdminRole() {
+      try {
+        const res = await apiFetch("/api/v1/me/roles", {
+          headers: { "X-Active-Role": "ADMIN" },
+        });
+        if (cancelled) return;
+
+        if (res.status === 401 || res.status === 403) {
+          setAccessDenied({
+            code: res.status,
+            message:
+              res.status === 401
+                ? "Please sign in with an administrator account to access this dashboard."
+                : "Your account does not hold the active ADMIN role required to access this panel.",
+          });
+          setAdminCheckStatus("denied");
+          return;
+        }
+
+        const data = (await res.json().catch(() => null)) as {
+          roles?: Array<{ roleId?: string; status?: string }>;
+        } | null;
+
+        const hasAdminRole = Array.isArray(data?.roles)
+          ? data.roles.some(
+              (r) => r.roleId?.toUpperCase() === "ADMIN" && r.status?.toUpperCase() === "ACTIVE",
+            )
+          : false;
+
+        if (!hasAdminRole) {
+          setAccessDenied({
+            code: 403,
+            message: "Your account does not hold the active ADMIN role required to access this panel.",
+          });
+          setAdminCheckStatus("denied");
+          return;
+        }
+
+        setAccessDenied(null);
+        setAdminCheckStatus("allowed");
+      } catch {
+        if (cancelled) return;
+        setAccessDenied({
+          code: 403,
+          message: "Unable to verify administrator permissions. Please ensure the backend is running and try again.",
+        });
+        setAdminCheckStatus("denied");
+      }
+    }
+
+    void verifyAdminRole();
+    return () => {
+      cancelled = true;
     };
-  }, [users]);
+  }, [authStatus, adminCheckNonce]);
 
-  // Filtered users
-  const filteredUsers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return users.filter((u) => {
-      const matchesQuery =
-        !q ||
-        [u.name, u.username, u.email].some((val) => val.toLowerCase().includes(q));
-      const matchesRole = !roleFilter || u.role === roleFilter;
-      const matchesStatus = !statusFilter || u.status === statusFilter;
-      return matchesQuery && matchesRole && matchesStatus;
-    });
-  }, [users, searchQuery, roleFilter, statusFilter]);
+  useEffect(() => {
+    if (authStatus !== "authenticated" || adminCheckStatus !== "allowed") return;
+    let cancelled = false;
 
-  // Modal actions
-  const handleOpenAddModal = () => {
-    setEditingUserId(null);
-    setFormName("");
-    setFormUsername("");
-    setFormEmail("");
-    setFormRole("member");
-    setFormStatus("active");
-    setIsFormModalOpen(true);
+    async function loadStats() {
+      try {
+        const data = await adminApiFetch<AdminStats>("/api/v1/admin/stats");
+        if (cancelled) return;
+        setStats(data);
+        setStatsError("");
+      } catch (err) {
+        if (cancelled || handleAuthError(err)) return;
+        setStatsError(err instanceof Error ? err.message : "Failed to load platform stats.");
+      } finally {
+        if (!cancelled) setStatsLoading(false);
+      }
+    }
+
+    void loadStats();
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, adminCheckStatus, statsReloadNonce, handleAuthError]);
+
+  useEffect(() => {
+    if (authStatus !== "authenticated" || adminCheckStatus !== "allowed" || accessDenied || activeTab !== "users") return;
+    let cancelled = false;
+
+    async function loadUsers() {
+      try {
+        const params = new URLSearchParams({
+          page: String(usersPage),
+          limit: "12",
+        });
+        if (debouncedSearch) params.set("search", debouncedSearch);
+        if (roleFilter) params.set("role", roleFilter);
+        if (statusFilter) params.set("status", statusFilter);
+
+        const data = await adminApiFetch<{ data: AdminUser[]; meta: PaginationMeta }>(
+          `/api/v1/admin/users?${params.toString()}`,
+        );
+        if (cancelled) return;
+        setUsers(data.data ?? []);
+        setUsersMeta(data.meta ?? { page: usersPage, limit: 12, total: 0, totalPages: 1 });
+        setUsersError("");
+      } catch (err) {
+        if (cancelled || handleAuthError(err)) return;
+        setUsersError(err instanceof Error ? err.message : "Failed to load users.");
+      } finally {
+        if (!cancelled) setUsersLoading(false);
+      }
+    }
+
+    void loadUsers();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authStatus,
+    adminCheckStatus,
+    accessDenied,
+    activeTab,
+    usersPage,
+    debouncedSearch,
+    roleFilter,
+    statusFilter,
+    usersReloadNonce,
+    handleAuthError,
+  ]);
+
+  useEffect(() => {
+    if (authStatus !== "authenticated" || adminCheckStatus !== "allowed" || accessDenied || activeTab !== "kyc") return;
+    let cancelled = false;
+
+    async function loadKyc() {
+      try {
+        const params = new URLSearchParams({
+          page: String(kycPage),
+          limit: "12",
+        });
+        if (kycStatusFilter) params.set("status", kycStatusFilter);
+
+        const data = await adminApiFetch<{ data: AdminKycItem[]; meta: PaginationMeta }>(
+          `/api/v1/admin/kyc?${params.toString()}`,
+        );
+        if (cancelled) return;
+        setKycItems(data.data ?? []);
+        setKycMeta(data.meta ?? { page: kycPage, limit: 12, total: 0, totalPages: 1 });
+        setKycError("");
+      } catch (err) {
+        if (cancelled || handleAuthError(err)) return;
+        setKycError(err instanceof Error ? err.message : "Failed to load KYC applications.");
+      } finally {
+        if (!cancelled) setKycLoading(false);
+      }
+    }
+
+    void loadKyc();
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, adminCheckStatus, accessDenied, activeTab, kycPage, kycStatusFilter, kycReloadNonce, handleAuthError]);
+
+  const handleStatusChange = async (userId: string, nextStatus: AccountStatus) => {
+    setUpdatingStatusId(userId);
+    try {
+      const res = await adminApiFetch<{ user: AdminUser }>(
+        `/api/v1/admin/users/${userId}/status`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ status: nextStatus }),
+        },
+      );
+      setUsers((prev) => prev.map((u) => (u.id === userId ? res.user : u)));
+      showToast(`User status updated to ${nextStatus.replace("_", " ")}.`);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast(err instanceof Error ? err.message : "Failed to update user status.", "danger");
+    } finally {
+      setUpdatingStatusId(null);
+    }
   };
 
-  const handleOpenEditModal = (user: User) => {
-    setEditingUserId(user.id);
-    setFormName(user.name);
-    setFormUsername(user.username);
-    setFormEmail(user.email);
-    setFormRole(user.role);
-    setFormStatus(user.status);
-    setIsFormModalOpen(true);
+  const openRolesModal = (target: AdminUser) => {
+    const activeIds = target.userRoles
+      .filter((role) => role.status === "ACTIVE")
+      .map((role) => role.roleId);
+    setRoleModalUser(target);
+    setSelectedRoleIds(activeIds);
   };
 
-  const handleSaveUser = () => {
-    const name = formName.trim();
-    const username = formUsername.trim();
-    const email = formEmail.trim();
+  const toggleRoleSelection = (roleId: string) => {
+    setSelectedRoleIds((prev) =>
+      prev.includes(roleId) ? prev.filter((id) => id !== roleId) : [...prev, roleId],
+    );
+  };
 
-    if (!name || !username || !email) {
-      showToast("Lengkapi nama, username, dan email terlebih dahulu.", "danger");
+  const handleSaveRoles = async () => {
+    if (!roleModalUser) return;
+    const currentActive = roleModalUser.userRoles
+      .filter((r) => r.status === "ACTIVE")
+      .map((r) => r.roleId);
+
+    const grant = selectedRoleIds.filter((id) => !currentActive.includes(id));
+    const revoke = currentActive.filter((id) => !selectedRoleIds.includes(id));
+
+    if (grant.length === 0 && revoke.length === 0) {
+      setRoleModalUser(null);
       return;
     }
 
-    if (editingUserId) {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === editingUserId
-            ? { ...u, name, username, email, role: formRole, status: formStatus }
-            : u
-        )
-      );
-      showToast("Data pengguna berhasil diperbarui.");
-    } else {
-      const color = COLORS[Math.floor(Math.random() * COLORS.length)];
-      const newId = `USR${String(nextIdNum).padStart(3, "0")}`;
-      setNextIdNum((n) => n + 1);
-      setUsers((prev) => [
-        ...prev,
-        {
-          id: newId,
-          name,
-          username,
-          email,
-          role: formRole,
-          status: formStatus,
-          apiKey: genKey(),
-          color,
-        },
-      ]);
-      showToast("Pengguna berhasil ditambahkan.");
-    }
-
-    setIsFormModalOpen(false);
-  };
-
-  const handleDeleteUser = () => {
-    if (!deleteTargetUser) return;
-    setUsers((prev) => prev.filter((u) => u.id !== deleteTargetUser.id));
-    setDeleteTargetUser(null);
-    showToast("Pengguna berhasil dihapus.");
-  };
-
-  const handleCopyApiKey = async (key: string) => {
+    setSavingRoles(true);
     try {
-      await navigator.clipboard.writeText(key);
-      showToast("API key berhasil disalin.");
-    } catch {
-      showToast("Tidak dapat menyalin API key. Periksa izin clipboard browser.", "danger");
+      const res = await adminApiFetch<{ user: AdminUser }>(
+        `/api/v1/admin/users/${roleModalUser.id}/roles`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            ...(grant.length > 0 ? { grant } : {}),
+            ...(revoke.length > 0 ? { revoke } : {}),
+          }),
+        },
+      );
+      setUsers((prev) => prev.map((u) => (u.id === roleModalUser.id ? res.user : u)));
+      setRoleModalUser(null);
+      showToast("User roles updated.");
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast(err instanceof Error ? err.message : "Failed to update user roles.", "danger");
+    } finally {
+      setSavingRoles(false);
     }
   };
 
-  const handleRegenerateApiKey = (userId: string) => {
-    setUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, apiKey: genKey() } : u))
-    );
-    showToast("API key berhasil dibuat ulang.");
+  const handleApproveKyc = async (kyc: AdminKycItem) => {
+    setReviewingKycId(kyc.id);
+    try {
+      await adminApiFetch(`/api/v1/admin/kyc/${kyc.id}/review`, {
+        method: "PATCH",
+        body: JSON.stringify({ decision: "APPROVED" }),
+      });
+      showToast(`Approved Merchant KYC for ${kyc.storeName}.`);
+      fetchKyc();
+      fetchStats();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast(err instanceof Error ? err.message : "Failed to approve KYC.", "danger");
+    } finally {
+      setReviewingKycId(null);
+    }
   };
+
+  const handleRejectKycSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!rejectModalKyc) return;
+    const reason = rejectionReason.trim();
+    if (!reason) {
+      showToast("Please provide a rejection reason.", "danger");
+      return;
+    }
+
+    setReviewingKycId(rejectModalKyc.id);
+    try {
+      await adminApiFetch(`/api/v1/admin/kyc/${rejectModalKyc.id}/review`, {
+        method: "PATCH",
+        body: JSON.stringify({ decision: "REJECTED", rejectionReason: reason }),
+      });
+      showToast(`Rejected Merchant KYC for ${rejectModalKyc.storeName}.`);
+      setRejectModalKyc(null);
+      setRejectionReason("");
+      fetchKyc();
+      fetchStats();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast(err instanceof Error ? err.message : "Failed to reject KYC.", "danger");
+    } finally {
+      setReviewingKycId(null);
+    }
+  };
+
+  const handleResolveDispute = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmedOrderId = disputeOrderId.trim();
+    if (!trimmedOrderId) {
+      setDisputeError("Please enter a valid disputed Order UUID.");
+      return;
+    }
+
+    setDisputeError("");
+    setDisputeResult(null);
+    setResolvingDispute(true);
+    try {
+      const result = await adminApiFetch<ResolvedDisputeResult>(
+        `/api/v1/admin/orders/${encodeURIComponent(trimmedOrderId)}/resolve-dispute`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            resolution: disputeResolution,
+            ...(disputeNote.trim() ? { note: disputeNote.trim() } : {}),
+          }),
+        },
+      );
+      setDisputeResult(result);
+      setDisputeOrderId("");
+      setDisputeNote("");
+      showToast(result.message || "Dispute resolved successfully.");
+      fetchStats();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      const msg = err instanceof Error ? err.message : "Failed to resolve dispute.";
+      setDisputeError(msg);
+      showToast(msg, "danger");
+    } finally {
+      setResolvingDispute(false);
+    }
+  };
+
+  if (authStatus === "loading" || (authStatus === "authenticated" && adminCheckStatus === "checking")) {
+    return (
+      <div className="admin-shell">
+        <main className="admin-gate-wrap">
+          <div className="admin-gate-card">
+            <p className="admin-gate-eyebrow">Admin Panel</p>
+            <h1 className="admin-gate-title">Checking access...</h1>
+            <p className="admin-gate-desc">Verifying your administrator session.</p>
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (authStatus === "guest" || accessDenied) {
+    return (
+      <div className="admin-shell">
+        <main className="admin-gate-wrap">
+          <section className="admin-gate-card" aria-labelledby="admin-denied-title">
+            <div className="admin-gate-icon is-danger" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="3" y="11" width="18" height="11" rx="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            </div>
+            <p className="admin-gate-eyebrow is-danger">
+              {accessDenied?.code === 403 ? "403 Forbidden" : "Access Denied"}
+            </p>
+            <h1 id="admin-denied-title" className="admin-gate-title">
+              Administrator access required
+            </h1>
+            <p className="admin-gate-desc">
+              {accessDenied?.message ??
+                "Sign in with an account that holds the active ADMIN role to view platform metrics, manage users, and review Merchant KYC applications."}
+            </p>
+            <div className="admin-gate-actions">
+              {authStatus === "guest" ? (
+                <Link href="/login" className="admin-btn-primary">
+                  Sign in
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccessDenied(null);
+                    setAdminCheckStatus("checking");
+                    setAdminCheckNonce((n) => n + 1);
+                  }}
+                  className="admin-btn-primary"
+                >
+                  Retry access check
+                </button>
+              )}
+              <Link href="/" className="admin-btn-secondary">
+                Back to home
+              </Link>
+            </div>
+          </section>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-[#f7f8f6] font-sans text-[#18231e] antialiased">
-      {/* Top Admin Header */}
-      <header className="border-b border-[#e6e9e4] bg-white">
-        <nav
-          className="mx-auto flex min-h-[68px] max-w-7xl items-center justify-between px-5 sm:px-8 lg:px-10"
-          aria-label="Navigasi utama"
-        >
-          <Link
-            className="inline-flex items-center gap-2.5 text-[1.05rem] font-bold text-[#18231e] no-underline"
-            href="/"
-            aria-label="SocMark beranda"
-          >
-            <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#203329] text-sm text-white">
-              S
-            </span>
-            <span>SocMark</span>
-          </Link>
-          <div className="flex items-center gap-4 sm:gap-6">
-            <Link
-              href="/"
-              className="text-xs font-semibold text-[#69736c] hover:text-[#18231e] transition"
-            >
-              Feed
-            </Link>
-            <Link
-              href="/discover"
-              className="text-xs font-semibold text-[#69736c] hover:text-[#18231e] transition"
-            >
-              Discover
-            </Link>
-            <span className="rounded-full bg-[#edf1e9] px-3 py-1.5 text-xs font-semibold text-[#355744]">
-              Admin
-            </span>
-          </div>
-        </nav>
-      </header>
-
-      <main className="mx-auto w-full max-w-7xl px-5 py-8 sm:px-8 sm:py-10 lg:px-10">
-        {/* Title & Badge */}
-        <section className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+    <div className="admin-shell">
+      <main className="admin-main">
+        <header className="admin-header">
           <div>
-            <p className="mb-2 text-[0.7rem] font-bold tracking-[0.12em] text-[#52705f]">
-              PANEL ADMINISTRATOR
-            </p>
-            <h1 className="text-3xl font-bold tracking-tight text-[#18231e] sm:text-4xl">
-              Kelola pengguna
-            </h1>
-            <p className="mt-2 text-sm text-[#69736c]">
-              Atur akses, peran, dan API key komunitas SocMark.
+            <span className="admin-eyebrow">Administrator Panel</span>
+            <h1 className="admin-title">Platform Operations</h1>
+            <p className="admin-subtitle">
+              Manage users, review Merchant KYC applications, resolve escrow disputes, and monitor live metrics.
+              {sessionUser ? ` Signed in as @${sessionUser.username}.` : ""}
             </p>
           </div>
-          <span
-            id="total-badge"
-            className="w-fit rounded-full border border-[#dce4dc] bg-white px-3.5 py-2 text-sm font-semibold text-[#355744]"
+          <button
+            type="button"
+            onClick={() => {
+              fetchStats();
+              if (activeTab === "users") fetchUsers();
+              if (activeTab === "kyc") fetchKyc();
+            }}
+            className="admin-btn-secondary"
           >
-            {stats.total} pengguna
-          </span>
-        </section>
+            Refresh data
+          </button>
+        </header>
 
-        {/* Stat Cards */}
-        <section
-          className="mb-7 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
-          aria-label="Ringkasan pengguna"
-        >
-          {/* Total */}
-          <article className="flex items-center gap-4 rounded-2xl border border-[#e6e9e4] bg-white p-5 shadow-[0_4px_16px_rgba(32,51,41,0.04)]">
-            <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#edf1e9] text-[#355744]">
-              <svg
-                className="h-5 w-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                aria-hidden="true"
-              >
-                <path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                <circle cx="10" cy="7" r="4" />
-                <path d="M20 8v6m3-3h-6" />
-              </svg>
-            </span>
-            <div>
-              <p className="text-2xl font-bold leading-none">{stats.total}</p>
-              <p className="mt-1.5 text-sm text-[#69736c]">Total pengguna</p>
-            </div>
-          </article>
-
-          {/* Admin */}
-          <article className="flex items-center gap-4 rounded-2xl border border-[#e6e9e4] bg-white p-5 shadow-[0_4px_16px_rgba(32,51,41,0.04)]">
-            <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#f1edfa] text-[#7652a3]">
-              <svg
-                className="h-5 w-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                aria-hidden="true"
-              >
-                <path d="M12 3 4 6v5c0 5 3.4 8.2 8 10 4.6-1.8 8-5 8-10V6l-8-3Z" />
-                <path d="m9 12 2 2 4-4" />
-              </svg>
-            </span>
-            <div>
-              <p className="text-2xl font-bold leading-none">{stats.admin}</p>
-              <p className="mt-1.5 text-sm text-[#69736c]">Admin</p>
-            </div>
-          </article>
-
-          {/* Reseller */}
-          <article className="flex items-center gap-4 rounded-2xl border border-[#e6e9e4] bg-white p-5 shadow-[0_4px_16px_rgba(32,51,41,0.04)]">
-            <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#fbf2df] text-[#a66b19]">
-              <svg
-                className="h-5 w-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                aria-hidden="true"
-              >
-                <path d="M20 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Z" />
-                <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
-              </svg>
-            </span>
-            <div>
-              <p className="text-2xl font-bold leading-none">{stats.reseller}</p>
-              <p className="mt-1.5 text-sm text-[#69736c]">Reseller</p>
-            </div>
-          </article>
-
-          {/* Member */}
-          <article className="flex items-center gap-4 rounded-2xl border border-[#e6e9e4] bg-white p-5 shadow-[0_4px_16px_rgba(32,51,41,0.04)]">
-            <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#e8f3ec] text-[#34724b]">
-              <svg
-                className="h-5 w-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="8" r="4" />
-                <path d="M5 21v-2a7 7 0 0 1 14 0v2" />
-              </svg>
-            </span>
-            <div>
-              <p className="text-2xl font-bold leading-none">{stats.member}</p>
-              <p className="mt-1.5 text-sm text-[#69736c]">Member</p>
-            </div>
-          </article>
-        </section>
-
-        {/* Table & Controls Section */}
-        <section
-          className="overflow-hidden rounded-2xl border border-[#e6e9e4] bg-white shadow-[0_8px_24px_rgba(32,51,41,0.05)]"
-          aria-label="Daftar pengguna"
-        >
-          {/* Controls Bar */}
-          <div className="flex flex-col gap-3 border-b border-[#e6e9e4] p-4 sm:flex-row sm:items-center sm:p-5">
-            <label className="relative min-w-0 flex-1 sm:max-w-md">
-              <span className="sr-only">Cari pengguna</span>
-              <svg
-                className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8a938d]"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                aria-hidden="true"
-              >
-                <circle cx="11" cy="11" r="8" />
-                <path d="m21 21-4.35-4.35" />
-              </svg>
-              <input
-                className="w-full rounded-xl border border-[#dce4dc] bg-white py-2.5 pl-10 pr-3 text-sm text-[#18231e] outline-none transition placeholder:text-[#9aa39c] focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama, username, email..."
-              />
-            </label>
-
-            <div className="grid grid-cols-2 gap-3 sm:flex">
-              <label>
-                <span className="sr-only">Filter peran</span>
-                <select
-                  className="w-full rounded-xl border border-[#dce4dc] bg-white px-3 py-2.5 text-sm text-[#355744] outline-none focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                  value={roleFilter}
-                  onChange={(e) => setRoleFilter(e.target.value)}
-                >
-                  <option value="">Semua peran</option>
-                  <option value="admin">Admin</option>
-                  <option value="reseller">Reseller</option>
-                  <option value="member">Member</option>
-                </select>
-              </label>
-
-              <label>
-                <span className="sr-only">Filter status</span>
-                <select
-                  className="w-full rounded-xl border border-[#dce4dc] bg-white px-3 py-2.5 text-sm text-[#355744] outline-none focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                >
-                  <option value="">Semua status</option>
-                  <option value="active">Aktif</option>
-                  <option value="inactive">Nonaktif</option>
-                </select>
-              </label>
-            </div>
-
-            <button
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#203329] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#355744] focus:outline-none focus:ring-2 focus:ring-[#52705f] focus:ring-offset-2"
-              type="button"
-              onClick={handleOpenAddModal}
-            >
-              <svg
-                className="h-4 w-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                aria-hidden="true"
-              >
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              Tambah pengguna
+        {statsError && (
+          <div role="alert" className="admin-alert admin-alert-error">
+            <span>{statsError}</span>
+            <button type="button" onClick={fetchStats} className="admin-alert-retry">
+              Retry
             </button>
           </div>
+        )}
 
-          {/* Table */}
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-left text-sm">
-              <thead className="bg-[#f7f8f6] text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-[#69736c]">
-                <tr>
-                  <th className="px-5 py-3.5" scope="col">ID</th>
-                  <th className="px-5 py-3.5" scope="col">Pengguna</th>
-                  <th className="px-5 py-3.5" scope="col">Username</th>
-                  <th className="px-5 py-3.5" scope="col">Email</th>
-                  <th className="px-5 py-3.5" scope="col">Peran</th>
-                  <th className="px-5 py-3.5" scope="col">Status</th>
-                  <th className="px-5 py-3.5" scope="col">API key</th>
-                  <th className="px-5 py-3.5" scope="col">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#edf0ec]">
-                {filteredUsers.length === 0 ? (
-                  <tr>
-                    <td className="px-5 py-12 text-center text-sm text-[#69736c]" colSpan={8}>
-                      Tidak ada pengguna yang cocok.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredUsers.map((user) => {
-                    const roleClasses =
-                      user.role === "admin"
-                        ? "bg-[#edf1e9] text-[#355744]"
-                        : user.role === "reseller"
-                        ? "bg-[#fbf2df] text-[#946019]"
-                        : "bg-[#f1f3f0] text-[#59645d]";
-
-                    const statusClasses =
-                      user.status === "active"
-                        ? "bg-[#e8f3ec] text-[#34724b]"
-                        : "bg-[#f1f3f0] text-[#69736c]";
-
-                    return (
-                      <tr key={user.id} className="transition hover:bg-[#fafbf9]">
-                        <td className="whitespace-nowrap px-5 py-4 font-mono text-xs text-[#8a938d]">
-                          {user.id}
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="flex items-center gap-3">
-                            <span
-                              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-xs font-bold text-white"
-                              style={{ backgroundColor: user.color }}
-                            >
-                              {initials(user.name)}
-                            </span>
-                            <span className="whitespace-nowrap font-semibold text-[#18231e]">
-                              {user.name}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="whitespace-nowrap px-5 py-4 text-[#69736c]">
-                          @{user.username}
-                        </td>
-                        <td className="whitespace-nowrap px-5 py-4 text-[#69736c]">
-                          {user.email}
-                        </td>
-                        <td className="px-5 py-4">
-                          <span
-                            className={`rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${roleClasses}`}
-                          >
-                            {user.role}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4">
-                          <span
-                            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusClasses}`}
-                          >
-                            {user.status === "active" ? "Aktif" : "Nonaktif"}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="max-w-28 truncate font-mono text-xs text-[#69736c]"
-                              title={user.apiKey}
-                            >
-                              {user.apiKey}
-                            </span>
-                            <button
-                              className="rounded-md p-1.5 text-[#8a938d] transition hover:bg-[#edf1e9] hover:text-[#355744]"
-                              type="button"
-                              onClick={() => handleCopyApiKey(user.apiKey)}
-                              aria-label={`Salin API key ${user.id}`}
-                              title="Salin API key"
-                            >
-                              <svg
-                                className="h-4 w-4"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.8"
-                                aria-hidden="true"
-                              >
-                                <rect x="8" y="8" width="13" height="13" rx="2" />
-                                <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
-                              </svg>
-                            </button>
-                            <button
-                              className="rounded-md p-1.5 text-[#8a938d] transition hover:bg-[#edf1e9] hover:text-[#355744]"
-                              type="button"
-                              onClick={() => handleRegenerateApiKey(user.id)}
-                              aria-label={`Buat ulang API key ${user.id}`}
-                              title="Buat ulang API key"
-                            >
-                              <svg
-                                className="h-4 w-4"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.8"
-                                aria-hidden="true"
-                              >
-                                <path d="M20 7h-5V2" />
-                                <path d="M4 17h5v5" />
-                                <path d="M5.6 9a7 7 0 0 1 11.6-2L20 9M4 15l2.8 2a7 7 0 0 0 11.6-2" />
-                              </svg>
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-5 py-4">
-                          <div className="flex items-center gap-2">
-                            <button
-                              className="rounded-lg border border-[#dce4dc] px-2.5 py-1.5 text-xs font-semibold text-[#355744] transition hover:bg-[#edf1e9]"
-                              type="button"
-                              onClick={() => handleOpenEditModal(user)}
-                            >
-                              Ubah
-                            </button>
-                            <button
-                              className="rounded-lg border border-[#efd5d0] px-2.5 py-1.5 text-xs font-semibold text-[#a43f32] transition hover:bg-[#fbefec]"
-                              type="button"
-                              onClick={() => setDeleteTargetUser(user)}
-                            >
-                              Hapus
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div
-            className="border-t border-[#e6e9e4] px-5 py-4 text-xs text-[#69736c]"
-            id="showing-label"
-            aria-live="polite"
-          >
-            Menampilkan {filteredUsers.length} dari {users.length} pengguna
-          </div>
+        <section className="admin-stats-grid" aria-label="Platform summary statistics">
+          <article className="admin-stat-card">
+            <p className="admin-stat-label">Total Users</p>
+            <p className="admin-stat-value">{statsLoading ? "—" : (stats?.totalUsers ?? 0)}</p>
+          </article>
+          <article className="admin-stat-card">
+            <p className="admin-stat-label">Active Shops</p>
+            <p className="admin-stat-value">{statsLoading ? "—" : (stats?.activeShops ?? 0)}</p>
+          </article>
+          <article className="admin-stat-card">
+            <p className="admin-stat-label">Escrow Volume</p>
+            <p className="admin-stat-value is-accent">
+              {statsLoading ? "—" : formatCurrency(stats?.totalEscrowVolume ?? 0)}
+            </p>
+          </article>
+          <article className="admin-stat-card">
+            <p className="admin-stat-label">Pending KYC</p>
+            <p className="admin-stat-value is-warning">
+              {statsLoading ? "—" : (stats?.pendingKycCount ?? 0)}
+            </p>
+          </article>
+          <article className="admin-stat-card">
+            <p className="admin-stat-label">Open Disputes</p>
+            <p className="admin-stat-value is-danger">
+              {statsLoading ? "—" : (stats?.openDisputes ?? 0)}
+            </p>
+          </article>
         </section>
+
+        <nav role="tablist" aria-label="Admin sections" className="admin-tabs">
+          {(
+            [
+              { id: "users", label: "Users & Roles" },
+              {
+                id: "kyc",
+                label: `Merchant KYC${stats && stats.pendingKycCount > 0 ? ` (${stats.pendingKycCount})` : ""}`,
+              },
+              {
+                id: "disputes",
+                label: `Dispute Resolution${stats && stats.openDisputes > 0 ? ` (${stats.openDisputes})` : ""}`,
+              },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`admin-tab ${activeTab === tab.id ? "is-active" : ""}`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+
+        {activeTab === "users" && (
+          <section className="admin-panel" aria-label="Platform users">
+            <div className="admin-toolbar">
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+                placeholder="Search by username, email, or display name..."
+                aria-label="Search users"
+                className="admin-search-input"
+              />
+              <div className="admin-filter-group">
+                <select
+                  aria-label="Filter by role"
+                  value={roleFilter}
+                  onChange={(event) => {
+                    setRoleFilter(event.target.value);
+                    setUsersPage(1);
+                  }}
+                  className="admin-select"
+                >
+                  <option value="">All roles</option>
+                  {ALL_ROLES.map((role) => (
+                    <option key={role.id} value={role.id}>
+                      {role.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter by status"
+                  value={statusFilter}
+                  onChange={(event) => {
+                    setStatusFilter(event.target.value as "" | AccountStatus);
+                    setUsersPage(1);
+                  }}
+                  className="admin-select"
+                >
+                  <option value="">All statuses</option>
+                  <option value="active">Active</option>
+                  <option value="suspended">Suspended</option>
+                  <option value="pending_verification">Pending verification</option>
+                </select>
+              </div>
+            </div>
+
+            {usersError && (
+              <div className="admin-card-body">
+                <div role="alert" className="admin-alert admin-alert-error">
+                  <span>{usersError}</span>
+                  <button type="button" onClick={fetchUsers} className="admin-alert-retry">
+                    Retry
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {usersLoading ? (
+              <div className="admin-empty">Loading platform users...</div>
+            ) : users.length === 0 ? (
+              <div className="admin-empty">No users match the current search or filter criteria.</div>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>Active Roles</th>
+                      <th>Status</th>
+                      <th>Joined</th>
+                      <th className="admin-th-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {users.map((u) => {
+                      const activeRoles = u.userRoles.filter((r) => r.status === "ACTIVE");
+                      return (
+                        <tr key={u.id}>
+                          <td>
+                            <div className="admin-user-cell">
+                              <span className="admin-avatar">
+                                {getInitials(u.displayName || u.username)}
+                              </span>
+                              <div>
+                                <p className="admin-user-name">{u.displayName}</p>
+                                <p className="admin-user-meta">
+                                  @{u.username} · {u.email}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="admin-role-list">
+                              {activeRoles.length > 0 ? (
+                                activeRoles.map((r) => (
+                                  <span key={r.id} className="admin-role-pill">
+                                    {r.roleId}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="admin-muted">No active roles</span>
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            <select
+                              aria-label={`Change status for ${u.username}`}
+                              disabled={updatingStatusId === u.id}
+                              value={u.status}
+                              onChange={(event) =>
+                                void handleStatusChange(u.id, event.target.value as AccountStatus)
+                              }
+                              className={`admin-status-select ${statusClass(u.status)}`}
+                            >
+                              <option value="active">active</option>
+                              <option value="suspended">suspended</option>
+                              <option value="pending_verification">pending_verification</option>
+                            </select>
+                          </td>
+                          <td className="admin-muted">{formatDate(u.createdAt)}</td>
+                          <td className="admin-td-right">
+                            <button
+                              type="button"
+                              onClick={() => openRolesModal(u)}
+                              className="admin-btn-secondary admin-btn-sm"
+                            >
+                              Manage roles
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="admin-pagination">
+              <span>
+                Page {usersMeta.page} of {Math.max(1, usersMeta.totalPages)} ({usersMeta.total} total)
+              </span>
+              <div className="admin-pagination-actions">
+                <button
+                  type="button"
+                  disabled={usersMeta.page <= 1 || usersLoading}
+                  onClick={() => setUsersPage((p) => Math.max(1, p - 1))}
+                  className="admin-btn-secondary admin-btn-sm"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={usersMeta.page >= usersMeta.totalPages || usersLoading}
+                  onClick={() => setUsersPage((p) => p + 1)}
+                  className="admin-btn-secondary admin-btn-sm"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "kyc" && (
+          <section className="admin-panel" aria-label="Merchant KYC applications">
+            <div className="admin-toolbar">
+              <div className="admin-panel-heading">
+                <h2>Merchant KYC Applications</h2>
+                <p>
+                  Approving a KYC application atomically grants the MERCHANT role and creates the user&apos;s Shop.
+                </p>
+              </div>
+              <div className="admin-filter-group">
+                {(["", "PENDING", "APPROVED", "REJECTED"] as const).map((statusOption) => (
+                  <button
+                    key={statusOption || "ALL"}
+                    type="button"
+                    onClick={() => {
+                      setKycStatusFilter(statusOption);
+                      setKycPage(1);
+                    }}
+                    className={`admin-pill-filter ${kycStatusFilter === statusOption ? "is-active" : ""}`}
+                  >
+                    {statusOption || "ALL"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {kycError && (
+              <div className="admin-card-body">
+                <div role="alert" className="admin-alert admin-alert-error">
+                  <span>{kycError}</span>
+                  <button type="button" onClick={fetchKyc} className="admin-alert-retry">
+                    Retry
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {kycLoading ? (
+              <div className="admin-empty">Loading KYC applications...</div>
+            ) : kycItems.length === 0 ? (
+              <div className="admin-empty">No Merchant KYC applications found for this filter.</div>
+            ) : (
+              <div>
+                {kycItems.map((kyc) => (
+                  <article key={kyc.id} className="admin-kyc-item">
+                    <div>
+                      <div className="admin-kyc-title-row">
+                        <h3>{kyc.storeName}</h3>
+                        <span className="admin-muted">/{kyc.storeSlug}</span>
+                        <span className={`admin-badge ${kycClass(kyc.status)}`}>{kyc.status}</span>
+                      </div>
+                      <p className="admin-kyc-meta">
+                        Applicant: <strong>{kyc.user?.displayName ?? kyc.userId}</strong>
+                        {kyc.user ? ` (@${kyc.user.username} · ${kyc.user.email})` : ""}
+                      </p>
+                      <p className="admin-kyc-meta">
+                        Bank: {kyc.bankAccount?.bankName || "-"} ({kyc.bankAccount?.holderName || "-"}) · Submitted{" "}
+                        {formatDate(kyc.createdAt)}
+                      </p>
+                      {kyc.rejectionReason && (
+                        <p className="admin-kyc-reason">Rejection reason: {kyc.rejectionReason}</p>
+                      )}
+                    </div>
+
+                    {kyc.status === "PENDING" ? (
+                      <div className="admin-kyc-actions">
+                        <button
+                          type="button"
+                          disabled={reviewingKycId === kyc.id}
+                          onClick={() => void handleApproveKyc(kyc)}
+                          className="admin-btn-success admin-btn-sm"
+                        >
+                          {reviewingKycId === kyc.id ? "Processing..." : "Approve"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingKycId === kyc.id}
+                          onClick={() => {
+                            setRejectModalKyc(kyc);
+                            setRejectionReason("");
+                          }}
+                          className="admin-btn-danger admin-btn-sm"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="admin-muted">
+                        Reviewed{kyc.reviewer ? ` by @${kyc.reviewer.username}` : ""} on {formatDate(kyc.updatedAt)}
+                      </p>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+
+            <div className="admin-pagination">
+              <span>
+                Page {kycMeta.page} of {Math.max(1, kycMeta.totalPages)} ({kycMeta.total} total)
+              </span>
+              <div className="admin-pagination-actions">
+                <button
+                  type="button"
+                  disabled={kycMeta.page <= 1 || kycLoading}
+                  onClick={() => setKycPage((p) => Math.max(1, p - 1))}
+                  className="admin-btn-secondary admin-btn-sm"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={kycMeta.page >= kycMeta.totalPages || kycLoading}
+                  onClick={() => setKycPage((p) => p + 1)}
+                  className="admin-btn-secondary admin-btn-sm"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "disputes" && (
+          <section className="admin-disputes-grid" aria-label="Dispute resolution">
+            <div className="admin-panel admin-card-body">
+              <div className="admin-panel-heading">
+                <h2>Resolve Disputed Order</h2>
+                <p>
+                  Enter the UUID of a disputed order to either refund the buyer or release escrow funds to the seller.
+                </p>
+              </div>
+
+              <form onSubmit={handleResolveDispute} className="admin-form">
+                <div>
+                  <label htmlFor="dispute-order-id" className="admin-field-label">
+                    Disputed Order UUID
+                  </label>
+                  <input
+                    id="dispute-order-id"
+                    type="text"
+                    required
+                    value={disputeOrderId}
+                    onChange={(event) => {
+                      setDisputeOrderId(event.target.value);
+                      setDisputeError("");
+                    }}
+                    placeholder="e.g. 7b39a3f2-8924-4d87-b9fa-9467d532a890"
+                    className="admin-input"
+                  />
+                </div>
+
+                <div>
+                  <span className="admin-field-label">Resolution Decision</span>
+                  <div className="admin-radio-grid">
+                    <label
+                      className={`admin-radio-card ${disputeResolution === "REFUND_BUYER" ? "is-selected" : ""}`}
+                    >
+                      <input
+                        type="radio"
+                        name="dispute-resolution"
+                        value="REFUND_BUYER"
+                        checked={disputeResolution === "REFUND_BUYER"}
+                        onChange={() => setDisputeResolution("REFUND_BUYER")}
+                      />
+                      <div>
+                        <p className="admin-radio-title">Refund Buyer</p>
+                        <p className="admin-radio-desc">Sets order to cancelled &amp; escrow to refunded.</p>
+                      </div>
+                    </label>
+                    <label
+                      className={`admin-radio-card ${disputeResolution === "RELEASE_TO_SELLER" ? "is-selected" : ""}`}
+                    >
+                      <input
+                        type="radio"
+                        name="dispute-resolution"
+                        value="RELEASE_TO_SELLER"
+                        checked={disputeResolution === "RELEASE_TO_SELLER"}
+                        onChange={() => setDisputeResolution("RELEASE_TO_SELLER")}
+                      />
+                      <div>
+                        <p className="admin-radio-title">Release to Seller</p>
+                        <p className="admin-radio-desc">Sets order to completed &amp; releases escrow payout.</p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="dispute-note" className="admin-field-label">
+                    Admin Resolution Note (optional)
+                  </label>
+                  <textarea
+                    id="dispute-note"
+                    rows={3}
+                    value={disputeNote}
+                    onChange={(event) => setDisputeNote(event.target.value)}
+                    placeholder="Document evidence reviewed or reason for this ruling..."
+                    className="admin-textarea"
+                  />
+                </div>
+
+                {disputeError && (
+                  <div role="alert" className="admin-alert admin-alert-error">
+                    <span>{disputeError}</span>
+                  </div>
+                )}
+
+                {disputeResult && (
+                  <div className="admin-alert admin-alert-success">
+                    <div>
+                      <strong>{disputeResult.message}</strong>
+                      <p>
+                        Order status: <strong>{disputeResult.order.status}</strong>
+                        {disputeResult.escrowTransaction
+                          ? ` · Escrow status: ${disputeResult.escrowTransaction.paymentStatus}`
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <button type="submit" disabled={resolvingDispute} className="admin-btn-primary">
+                    {resolvingDispute ? "Resolving dispute..." : "Submit resolution"}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <aside className="admin-panel admin-card-body">
+              <div className="admin-panel-heading">
+                <h2>Orders by Status</h2>
+                <p>
+                  Total orders tracked: <strong>{stats?.totalOrders ?? 0}</strong>
+                </p>
+              </div>
+              <dl className="admin-status-list">
+                {Object.entries(stats?.ordersByStatus ?? {}).map(([orderStatus, count]) => (
+                  <div key={orderStatus} className="admin-status-row">
+                    <dt>{orderStatus}</dt>
+                    <dd className={orderStatus === "disputed" && count > 0 ? "is-danger" : ""}>
+                      {count}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </aside>
+          </section>
+        )}
       </main>
 
-      {/* Add / Edit Form Modal */}
-      {isFormModalOpen && (
+      {roleModalUser && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#18231e]/45 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsFormModalOpen(false);
+          className="admin-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setRoleModalUser(null);
           }}
         >
-          <section className="w-full max-w-lg rounded-2xl border border-[#e6e9e4] bg-white p-6 shadow-2xl sm:p-7">
-            <div className="mb-6 flex items-center justify-between">
-              <div>
-                <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-[#52705f]">
-                  DATA PENGGUNA
-                </p>
-                <h2 className="text-xl font-bold text-[#18231e]">
-                  {editingUserId ? "Ubah pengguna" : "Tambah pengguna"}
-                </h2>
-              </div>
-              <button
-                className="grid h-9 w-9 place-items-center rounded-lg text-[#69736c] transition hover:bg-[#f1f3f0] hover:text-[#18231e]"
-                type="button"
-                onClick={() => setIsFormModalOpen(false)}
-                aria-label="Tutup dialog"
-              >
-                <svg
-                  className="h-5 w-5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  aria-hidden="true"
-                >
-                  <path d="m18 6-12 12M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm font-medium text-[#355744]">
-                  Nama lengkap <span className="text-[#b64a3b]">*</span>
-                  <input
-                    className="block w-full rounded-xl border border-[#dce4dc] px-3 py-2.5 text-sm text-[#18231e] outline-none placeholder:text-[#9aa39c] focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                    type="text"
-                    value={formName}
-                    onChange={(e) => setFormName(e.target.value)}
-                    placeholder="Grace Nakamura"
-                    autoComplete="name"
-                  />
-                </label>
-                <label className="space-y-1.5 text-sm font-medium text-[#355744]">
-                  Username <span className="text-[#b64a3b]">*</span>
-                  <input
-                    className="block w-full rounded-xl border border-[#dce4dc] px-3 py-2.5 text-sm text-[#18231e] outline-none placeholder:text-[#9aa39c] focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                    type="text"
-                    value={formUsername}
-                    onChange={(e) => setFormUsername(e.target.value)}
-                    placeholder="gracemark"
-                    autoComplete="username"
-                  />
-                </label>
-              </div>
-
-              <label className="block space-y-1.5 text-sm font-medium text-[#355744]">
-                Email <span className="text-[#b64a3b]">*</span>
-                <input
-                  className="block w-full rounded-xl border border-[#dce4dc] px-3 py-2.5 text-sm text-[#18231e] outline-none placeholder:text-[#9aa39c] focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                  type="email"
-                  value={formEmail}
-                  onChange={(e) => setFormEmail(e.target.value)}
-                  placeholder="grace@socmark.id"
-                  autoComplete="email"
-                />
-              </label>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block space-y-1.5 text-sm font-medium text-[#355744]">
-                  Peran
-                  <select
-                    className="block w-full rounded-xl border border-[#dce4dc] bg-white px-3 py-2.5 text-sm text-[#18231e] outline-none focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                    value={formRole}
-                    onChange={(e) =>
-                      setFormRole(e.target.value as "admin" | "reseller" | "member")
-                    }
-                  >
-                    <option value="member">Member</option>
-                    <option value="reseller">Reseller</option>
-                    <option value="admin">Admin</option>
-                  </select>
-                </label>
-
-                <label className="block space-y-1.5 text-sm font-medium text-[#355744]">
-                  Status
-                  <select
-                    className="block w-full rounded-xl border border-[#dce4dc] bg-white px-3 py-2.5 text-sm text-[#18231e] outline-none focus:border-[#52705f] focus:ring-2 focus:ring-[#52705f]/10"
-                    value={formStatus}
-                    onChange={(e) =>
-                      setFormStatus(e.target.value as "active" | "inactive")
-                    }
-                  >
-                    <option value="active">Aktif</option>
-                    <option value="inactive">Nonaktif</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-
-            <div className="mt-7 flex justify-end gap-3">
-              <button
-                className="rounded-xl border border-[#dce4dc] px-4 py-2.5 text-sm font-semibold text-[#355744] transition hover:bg-[#f7f8f6]"
-                type="button"
-                onClick={() => setIsFormModalOpen(false)}
-              >
-                Batal
-              </button>
-              <button
-                className="rounded-xl bg-[#203329] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#355744] focus:outline-none focus:ring-2 focus:ring-[#52705f] focus:ring-offset-2"
-                type="button"
-                onClick={handleSaveUser}
-              >
-                {editingUserId ? "Simpan perubahan" : "Simpan pengguna"}
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      {deleteTargetUser && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#18231e]/45 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDeleteTargetUser(null);
-          }}
-        >
-          <section className="w-full max-w-sm rounded-2xl border border-[#e6e9e4] bg-white p-6 text-center shadow-2xl">
-            <span className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-xl bg-[#fbefec] text-[#b64a3b]">
-              <svg
-                className="h-6 w-6"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                aria-hidden="true"
-              >
-                <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v6m4-6v6" />
-              </svg>
-            </span>
-            <h2 className="text-lg font-bold text-[#18231e]">Hapus pengguna?</h2>
-            <p className="mt-2 text-sm leading-relaxed text-[#69736c]">
-              Pengguna &quot;{deleteTargetUser.name}&quot; akan dihapus secara permanen.
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manage-roles-title"
+            className="admin-modal"
+          >
+            <h2 id="manage-roles-title">Manage Roles — @{roleModalUser.username}</h2>
+            <p className="admin-modal-sub">
+              Select active RBAC roles for {roleModalUser.displayName}.
             </p>
-            <div className="mt-6 flex justify-center gap-3">
+            <div className="admin-role-options">
+              {ALL_ROLES.map((role) => (
+                <label key={role.id} className="admin-role-option">
+                  <div>
+                    <p className="admin-user-name">{role.label}</p>
+                    <p className="admin-user-meta">{role.id}</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={selectedRoleIds.includes(role.id)}
+                    onChange={() => toggleRoleSelection(role.id)}
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="admin-modal-actions">
               <button
-                className="rounded-xl border border-[#dce4dc] px-4 py-2.5 text-sm font-semibold text-[#355744] transition hover:bg-[#f7f8f6]"
                 type="button"
-                onClick={() => setDeleteTargetUser(null)}
+                onClick={() => setRoleModalUser(null)}
+                className="admin-btn-secondary admin-btn-sm"
               >
-                Batal
+                Cancel
               </button>
               <button
-                className="rounded-xl bg-[#b64a3b] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#963b30]"
                 type="button"
-                onClick={handleDeleteUser}
+                disabled={savingRoles}
+                onClick={() => void handleSaveRoles()}
+                className="admin-btn-primary admin-btn-sm"
               >
-                Ya, hapus
+                {savingRoles ? "Saving..." : "Save roles"}
               </button>
             </div>
           </section>
         </div>
       )}
 
-      {/* Toast Alert */}
-      {toast && (
+      {rejectModalKyc && (
         <div
-          className={`fixed bottom-5 right-5 z-[60] max-w-sm rounded-xl border bg-white px-4 py-3 text-sm font-medium text-[#18231e] shadow-lg transition-all duration-200 opacity-100 translate-y-0 ${
-            toast.type === "danger" ? "border-[#e6b8b0]" : "border-[#dce4dc]"
-          }`}
-          role="status"
-          aria-live="polite"
+          className="admin-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setRejectModalKyc(null);
+          }}
         >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reject-kyc-title"
+            className="admin-modal"
+          >
+            <h2 id="reject-kyc-title">Reject Merchant KYC</h2>
+            <p className="admin-modal-sub">
+              Provide a clear reason for rejecting <strong>{rejectModalKyc.storeName}</strong>.
+            </p>
+            <form onSubmit={handleRejectKycSubmit} className="admin-form">
+              <textarea
+                rows={4}
+                required
+                value={rejectionReason}
+                onChange={(event) => setRejectionReason(event.target.value)}
+                placeholder="e.g. Uploaded ID document is blurry or does not match applicant name."
+                className="admin-textarea"
+              />
+              <div className="admin-modal-actions">
+                <button
+                  type="button"
+                  onClick={() => setRejectModalKyc(null)}
+                  className="admin-btn-secondary admin-btn-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={reviewingKycId === rejectModalKyc.id}
+                  className="admin-btn-danger admin-btn-danger-solid admin-btn-sm"
+                >
+                  {reviewingKycId === rejectModalKyc.id ? "Rejecting..." : "Confirm reject"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {toast && (
+        <div role="status" className={`admin-toast ${toast.type === "danger" ? "is-danger" : ""}`}>
           {toast.message}
         </div>
       )}
+
+      <Footer />
     </div>
   );
 }
