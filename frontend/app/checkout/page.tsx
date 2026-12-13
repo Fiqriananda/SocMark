@@ -1,16 +1,36 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import AlertBanner from "../components/AlertBanner";
 import Footer from "../components/Footer";
 import Navbar from "../components/Navbar";
 import { useAuth } from "../context/AuthContext";
-import { apiFetch, HAS_API } from "../lib/api";
+import { useCart } from "../context/CartContext";
+import {
+  ApiError,
+  createCheckout,
+  HAS_API,
+  payCheckoutOrder,
+  previewCheckout,
+  type CheckoutCourier,
+  type CheckoutOrderDto,
+  type CheckoutPaymentMethod,
+  type CheckoutPreviewResponseDto,
+  type CheckoutShippingAddressDto,
+} from "../lib/api";
+import { readStorage, writeStorage } from "../lib/session";
 import "./checkout.css";
 
-/* ---------- Data mock ---------- */
-const COURIERS = [
+const CHECKOUT_ADDRESS_KEY = "socmark:checkoutAddress";
+
+const COURIERS: ReadonlyArray<{
+  id: CheckoutCourier;
+  name: string;
+  desc: string;
+  price: number;
+}> = [
   {
     id: "express",
     name: "Express Escrow Courier (1-2 Days)",
@@ -23,75 +43,33 @@ const COURIERS = [
     desc: "Regular recorded parcel delivery",
     price: 5,
   },
-] as const;
+];
 
-const PAYMENTS = [
+const PAYMENTS: ReadonlyArray<{
+  id: CheckoutPaymentMethod;
+  title: string;
+  icon: "bank" | "card" | "wallet";
+}> = [
   { id: "va", title: "Virtual Account / Instant Bank Transfer", icon: "bank" },
   { id: "card", title: "Credit / Debit Card (Visa, Mastercard)", icon: "card" },
   { id: "wallet", title: "E-Wallet (GoPay, OVO, ShopeePay)", icon: "wallet" },
-] as const;
-
-const ITEM = {
-  name: "Oversized Heavyweight Tee",
-  qty: 1,
-  price: 38,
-  variant: "Black / XL",
-};
-const ESCROW_FEE = 1.5;
-const VOUCHER = 5;
+];
 
 const formatUSD = (n: number) => `$${n.toFixed(2)}`;
 
-interface PreviewItem {
-  productId: string;
-  variantId: string | null;
-  itemTitle: string;
-  variantTitle: string | null;
-  unitPrice: number;
-  quantity: number;
-  totalPrice: number;
-  imageUrl: string | null;
-}
-
-interface PreviewShop {
-  shopId: string;
-  shopName: string;
-  shopSlug: string;
-  itemCount: number;
-  subtotal: number;
-  shippingFee: number;
-  platformFee: number;
-  taxAmount: number;
-  totalAmount: number;
-  items: PreviewItem[];
-}
-
-interface CheckoutPreviewResponse {
-  courier: string;
-  courierLabel: string;
-  shopCount: number;
-  itemCount: number;
-  shops: PreviewShop[];
-  summary: {
-    subtotal: number;
-    shippingFee: number;
-    platformFee: number;
-    taxAmount: number;
-    totalAmount: number;
-  };
-}
-
-interface CheckoutCreateResponse {
-  orderCount: number;
-  orders: Array<{ id: string; orderNumber: string }>;
-}
-
-async function readCheckoutError(res: Response, fallback: string): Promise<string> {
-  const data = (await res.json().catch(() => null)) as
-    | { message?: string | string[] }
-    | null;
-  if (!data?.message) return fallback;
-  return Array.isArray(data.message) ? data.message.join(", ") : data.message;
+function readSavedAddress(): CheckoutShippingAddressDto {
+  const raw = readStorage(CHECKOUT_ADDRESS_KEY);
+  if (!raw) return { name: "", phone: "", full: "" };
+  try {
+    const parsed = JSON.parse(raw) as Partial<CheckoutShippingAddressDto>;
+    return {
+      name: typeof parsed.name === "string" ? parsed.name : "",
+      phone: typeof parsed.phone === "string" ? parsed.phone : "",
+      full: typeof parsed.full === "string" ? parsed.full : "",
+    };
+  } catch {
+    return { name: "", phone: "", full: "" };
+  }
 }
 
 /* ---------- Ikon inline SVG ---------- */
@@ -173,66 +151,94 @@ const PaymentIcon = ({ type }: { type: (typeof PAYMENTS)[number]["icon"] }) => {
   return <WalletIcon />;
 };
 
+function CheckoutSummarySkeleton() {
+  return (
+    <div className="checkout-skeleton-list" aria-busy="true" aria-label="Loading order summary">
+      {[0, 1].map((idx) => (
+        <div className="checkout-skeleton-row" key={idx}>
+          <div className="checkout-skeleton-thumb" />
+          <div className="checkout-skeleton-lines">
+            <div className="checkout-skeleton-line" />
+            <div className="checkout-skeleton-line short" />
+          </div>
+        </div>
+      ))}
+      <div className="checkout-skeleton-line" />
+      <div className="checkout-skeleton-line short" />
+      <div className="checkout-skeleton-line" />
+    </div>
+  );
+}
+
 /* ---------- Halaman ---------- */
 export default function CheckoutPage() {
   const router = useRouter();
-  const { status: authStatus } = useAuth();
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { status: authStatus, user } = useAuth();
+  const { refreshCart, clearCart } = useCart();
 
-  const [courier, setCourier] = useState<(typeof COURIERS)[number]["id"]>("express");
-  const [paymentMethod, setPaymentMethod] = useState<(typeof PAYMENTS)[number]["id"]>("va");
-  const [isLoading, setIsLoading] = useState(false);
-  const [preview, setPreview] = useState<CheckoutPreviewResponse | null>(null);
+  const submittingRef = useRef(false);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [courier, setCourier] = useState<CheckoutCourier>("express");
+  const [paymentMethod, setPaymentMethod] = useState<CheckoutPaymentMethod>("va");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [preview, setPreview] = useState<CheckoutPreviewResponseDto | null>(null);
   const [loadedPreviewKey, setLoadedPreviewKey] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [confirmedOrders, setConfirmedOrders] = useState<CheckoutOrderDto[] | null>(null);
 
   const [showAddressModal, setShowAddressModal] = useState(false);
-  const [address, setAddress] = useState({
-    name: "John Doe",
-    phone: "+62 812-3456-7890",
-    full: "Jl. Sudirman No. 45, Kompleks Bisnis Sentral, Jakarta Selatan, 12190",
-  });
-  const [draft, setDraft] = useState(address);
+  const [address, setAddress] = useState<CheckoutShippingAddressDto>(() => readSavedAddress());
+  const [draft, setDraft] = useState<CheckoutShippingAddressDto>(address);
 
-  const useBackend = HAS_API && authStatus === "authenticated";
-  const previewRequestKey = useBackend ? `${courier}:${paymentMethod}` : "";
-  const previewLoading = useBackend && loadedPreviewKey !== previewRequestKey;
-  const activePreview = useBackend ? preview : null;
+  const isAuthenticated = authStatus === "authenticated";
+  const canQueryApi = HAS_API && isAuthenticated;
+  const previewRequestKey = canQueryApi && !confirmedOrders ? `${courier}:${paymentMethod}` : "";
+  const previewLoading =
+    authStatus === "loading" ||
+    (canQueryApi && !confirmedOrders && loadedPreviewKey !== previewRequestKey);
+  const activePreview = canQueryApi ? preview : null;
+
+  const hasValidAddress =
+    address.name.trim().length > 0 &&
+    address.phone.trim().length > 0 &&
+    address.full.trim().length > 0;
 
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
-    if (!useBackend) return;
+    if (authStatus === "guest") {
+      router.replace("/login");
+    }
+  }, [authStatus, router]);
+
+  useEffect(() => {
+    if (!canQueryApi || confirmedOrders) return;
 
     let cancelled = false;
 
     async function loadPreview() {
       try {
-        const res = await apiFetch("/api/v1/checkout/preview", {
-          method: "POST",
-          body: JSON.stringify({ courier, paymentMethod }),
-        });
-        if (!res.ok) {
-          throw new Error(
-            await readCheckoutError(res, "Failed to load checkout summary."),
-          );
-        }
-        const data = (await res.json()) as CheckoutPreviewResponse;
+        const data = await previewCheckout({ courier, paymentMethod });
         if (!cancelled) {
           setPreview(data);
           setErrorMessage("");
         }
       } catch (err) {
-        if (!cancelled) {
-          setPreview(null);
-          setErrorMessage(
-            err instanceof Error ? err.message : "Failed to load checkout summary.",
-          );
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) {
+          router.replace("/login");
+          return;
         }
+        setPreview(null);
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to load checkout summary.",
+        );
       } finally {
         if (!cancelled) {
           setLoadedPreviewKey(previewRequestKey);
@@ -244,83 +250,117 @@ export default function CheckoutPage() {
     return () => {
       cancelled = true;
     };
-  }, [useBackend, courier, paymentMethod, previewRequestKey]);
-
-  const selectedCourier = COURIERS.find((c) => c.id === courier)!;
-  const itemsSubtotal = activePreview ? activePreview.summary.subtotal : ITEM.price * ITEM.qty;
-  const shippingFee = activePreview ? activePreview.summary.shippingFee : selectedCourier.price;
-  const platformFee = activePreview ? activePreview.summary.platformFee : ESCROW_FEE;
-  const taxAmount = activePreview ? activePreview.summary.taxAmount : 0;
-  const discountAmount = activePreview ? 0 : VOUCHER;
-  const grandTotal = activePreview
-    ? activePreview.summary.totalAmount
-    : itemsSubtotal + shippingFee + platformFee - discountAmount;
+  }, [canQueryApi, confirmedOrders, courier, paymentMethod, previewRequestKey, router]);
 
   const openAddressModal = () => {
-    setDraft(address);
+    setDraft({
+      name: address.name || user?.displayName || user?.username || "",
+      phone: address.phone,
+      full: address.full,
+    });
     setShowAddressModal(true);
   };
 
   const saveAddress = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.name.trim() || !draft.phone.trim() || !draft.full.trim()) return;
-    setAddress(draft);
+    const cleaned: CheckoutShippingAddressDto = {
+      name: draft.name.trim(),
+      phone: draft.phone.trim(),
+      full: draft.full.trim(),
+    };
+    if (!cleaned.name || !cleaned.phone || !cleaned.full) return;
+    setAddress(cleaned);
+    writeStorage(CHECKOUT_ADDRESS_KEY, JSON.stringify(cleaned));
+    setErrorMessage("");
     setShowAddressModal(false);
   };
 
   const handlePlaceOrder = async () => {
-    if (isLoading) return;
-    setErrorMessage("");
+    if (submittingRef.current || isSubmitting || previewLoading) return;
 
-    if (!useBackend) {
-      setIsLoading(true);
-      // Simulasi proses pembayaran mode demo, lalu redirect ke /orders
-      timerRef.current = setTimeout(() => {
-        router.push("/orders");
-      }, 2000);
+    if (!HAS_API) {
+      setErrorMessage(
+        "Backend API URL is not configured. Set NEXT_PUBLIC_API_URL to complete live checkout.",
+      );
       return;
     }
 
-    setIsLoading(true);
+    if (!isAuthenticated) {
+      router.replace("/login");
+      return;
+    }
+
+    if (!hasValidAddress) {
+      setErrorMessage("Please enter your shipping address before placing your order.");
+      openAddressModal();
+      return;
+    }
+
+    if (!activePreview || activePreview.shops.length === 0) {
+      setErrorMessage("Your cart has no items ready for checkout.");
+      return;
+    }
+
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setErrorMessage("");
+
     try {
-      const checkoutRes = await apiFetch("/api/v1/checkout", {
-        method: "POST",
-        body: JSON.stringify({
-          shippingAddress: address,
-          paymentMethod,
-          courier,
-        }),
+      const created = await createCheckout({
+        shippingAddress: {
+          name: address.name.trim(),
+          phone: address.phone.trim(),
+          full: address.full.trim(),
+        },
+        paymentMethod,
+        courier,
       });
-      if (!checkoutRes.ok) {
-        throw new Error(
-          await readCheckoutError(checkoutRes, "Failed to create checkout order."),
-        );
+
+      const paidOrders: CheckoutOrderDto[] = [];
+      for (const order of created.orders) {
+        const paid = await payCheckoutOrder(order.id, { paymentMethod });
+        paidOrders.push(paid);
       }
 
-      const created = (await checkoutRes.json()) as CheckoutCreateResponse;
-      for (const order of created.orders ?? []) {
-        const payRes = await apiFetch(`/api/v1/checkout/${order.id}/pay`, {
-          method: "POST",
-          body: JSON.stringify({ paymentMethod }),
+      clearCart();
+      await refreshCart();
+      setConfirmedOrders(paidOrders);
+
+      const orderNumbers = paidOrders.map((o) => o.orderNumber).join(",");
+      redirectTimerRef.current = setTimeout(() => {
+        const params = new URLSearchParams({
+          checkout: "success",
+          count: String(paidOrders.length),
+          ...(orderNumbers ? { orders: orderNumbers } : {}),
         });
-        if (!payRes.ok) {
-          throw new Error(
-            await readCheckoutError(
-              payRes,
-              `Order ${order.orderNumber} was created, but payment confirmation failed.`,
-            ),
-          );
-        }
-      }
-
-      router.push("/orders");
+        router.push(`/orders?${params.toString()}`);
+      }, 2200);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace("/login");
+        return;
+      }
       setErrorMessage(
-        err instanceof Error ? err.message : "Failed to complete checkout.",
+        err instanceof Error
+          ? err.message
+          : "Checkout failed. Please review your items and try again.",
       );
-      setIsLoading(false);
+      if (err instanceof ApiError && err.status === 400) {
+        setLoadedPreviewKey("");
+      }
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
+
+  const isConfirmed = Boolean(confirmedOrders && confirmedOrders.length > 0);
+  const canSubmit =
+    !isSubmitting &&
+    !previewLoading &&
+    HAS_API &&
+    isAuthenticated &&
+    Boolean(activePreview && activePreview.shops.length > 0);
 
   return (
     <div className="checkout-page">
@@ -333,221 +373,315 @@ export default function CheckoutPage() {
               Secure shopping
             </div>
             <h1>Checkout</h1>
-            <p>Review your order, delivery, and payment details before placing your order.</p>
+            <p>Review your order, delivery, and escrow payment details before placing your order.</p>
           </div>
           <div className="step-indicator">
             <span className="step completed">
               <CheckIcon /> Cart
             </span>
             <span className="step-separator">──</span>
-            <span className="step active">2. Checkout &amp; Shipping</span>
+            <span className={`step ${isConfirmed ? "completed" : "active"}`}>
+              {isConfirmed && <CheckIcon />} 2. Checkout &amp; Shipping
+            </span>
             <span className="step-separator">──</span>
-            <span className="step pending">3. Payment Success</span>
+            <span className={`step ${isConfirmed ? "completed" : "pending"}`}>
+              {isConfirmed && <CheckIcon />} 3. Payment Success
+            </span>
           </div>
         </header>
 
-        <div className="checkout-grid">
-          {/* Kolom Kiri: Alamat, Ekspedisi, Metode Pembayaran */}
-          <section className="checkout-steps-section">
-            {/* Langkah 1: Alamat Pengiriman */}
-            <article className="checkout-card address-card">
-              <header className="card-header">
-                <div className="title-box">
-                  <LocationPinIcon />
-                  <h2>Shipping Address</h2>
+        {!HAS_API && (
+          <div className="checkout-alert-wrap">
+            <AlertBanner
+              type="error"
+              message="Backend API is not configured (NEXT_PUBLIC_API_URL). Connect the backend to load your cart and complete escrow checkout."
+            />
+          </div>
+        )}
+
+        {errorMessage && (
+          <div className="checkout-alert-wrap">
+            <AlertBanner type="error" message={errorMessage} />
+          </div>
+        )}
+
+        {isConfirmed && confirmedOrders ? (
+          <section className="checkout-confirmation-card" aria-live="polite">
+            <div className="checkout-confirmation-header">
+              <div className="checkout-confirmation-icon" aria-hidden="true">
+                <CheckIcon />
+              </div>
+              <div>
+                <h2>Payment Confirmed &amp; Funds Held in Escrow</h2>
+                <p>
+                  {confirmedOrders.length > 1
+                    ? `Your cart was split into ${confirmedOrders.length} separate shop orders, each protected individually by SocMark Escrow.`
+                    : `Order ${confirmedOrders[0].orderNumber} is now paid and protected by SocMark Escrow.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="checkout-confirmed-orders">
+              {confirmedOrders.map((order) => (
+                <article className="checkout-confirmed-order" key={order.id}>
+                  <div className="checkout-confirmed-order-top">
+                    <strong>#{order.orderNumber}</strong>
+                    <span className="checkout-escrow-pill">
+                      {order.escrowStatus ?? "in_escrow"}
+                    </span>
+                  </div>
+                  <p className="checkout-confirmed-shop">
+                    {order.shop?.shopName ?? "SocMark Store"}
+                  </p>
+                  <p className="checkout-confirmed-meta">
+                    {order.items.length}{" "}
+                    {order.items.length === 1 ? "item" : "items"} · Total:{" "}
+                    <strong>{formatUSD(order.totalAmount)}</strong>
+                  </p>
+                </article>
+              ))}
+            </div>
+
+            <div className="checkout-confirmation-actions">
+              <p className="checkout-redirect-note">
+                Redirecting you to My Orders with live tracking status...
+              </p>
+              <Link
+                href={`/orders?checkout=success&count=${confirmedOrders.length}&orders=${encodeURIComponent(
+                  confirmedOrders.map((o) => o.orderNumber).join(","),
+                )}`}
+                className="btn-primary"
+              >
+                View My Orders
+              </Link>
+            </div>
+          </section>
+        ) : (
+          <div className="checkout-grid">
+            {/* Kolom Kiri: Alamat, Ekspedisi, Metode Pembayaran */}
+            <section className="checkout-steps-section">
+              {/* Langkah 1: Alamat Pengiriman */}
+              <article className="checkout-card address-card">
+                <header className="card-header">
+                  <div className="title-box">
+                    <LocationPinIcon />
+                    <h2>Shipping Address</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-change-address"
+                    onClick={openAddressModal}
+                  >
+                    {hasValidAddress ? "Change Address" : "Add Address"}
+                  </button>
+                </header>
+                {hasValidAddress ? (
+                  <div className="selected-address-box">
+                    <span className="badge-default-address">Primary</span>
+                    <p className="recipient-name">
+                      {address.name} <span className="phone">({address.phone})</span>
+                    </p>
+                    <p className="full-address">{address.full}</p>
+                  </div>
+                ) : (
+                  <div className="selected-address-box checkout-empty-address">
+                    <p>No shipping address selected yet. Add recipient name, phone, and full address to continue.</p>
+                  </div>
+                )}
+              </article>
+
+              {/* Langkah 2: Opsi Pengiriman & Ekspedisi */}
+              <article className="checkout-card courier-card">
+                <header className="card-header">
+                  <div className="title-box">
+                    <TruckIcon />
+                    <h2>Delivery Service</h2>
+                  </div>
+                </header>
+                <div className="courier-option-group">
+                  {COURIERS.map((c) => (
+                    <label
+                      key={c.id}
+                      className={`courier-option${courier === c.id ? " active" : ""}`}
+                    >
+                      <input
+                        type="radio"
+                        name="courier"
+                        checked={courier === c.id}
+                        disabled={isSubmitting}
+                        onChange={() => setCourier(c.id)}
+                      />
+                      <div className="courier-meta">
+                        <span className="courier-name">{c.name}</span>
+                        <span className="courier-desc">{c.desc}</span>
+                      </div>
+                      <span className="courier-price">{formatUSD(c.price)} / shop</span>
+                    </label>
+                  ))}
                 </div>
+              </article>
+
+              {/* Langkah 3: Metode Pembayaran Bergaransi Escrow */}
+              <article className="checkout-card payment-method-card">
+                <header className="card-header">
+                  <div className="title-box">
+                    <CreditCardIcon />
+                    <h2>Payment Method</h2>
+                  </div>
+                </header>
+
+                <div className="escrow-banner-highlight">
+                  <ShieldLockIcon />
+                  <div className="escrow-text">
+                    <h4>100% SocMark Escrow Protection</h4>
+                    <p>
+                      Dana Anda disimpan secara aman di rekening penampungan resmi
+                      SocMark dan baru diteruskan ke rekening penjual setelah Anda
+                      mengonfirmasi barang diterima dengan baik.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="payment-options-accordion">
+                  {PAYMENTS.map((p) => (
+                    <label
+                      key={p.id}
+                      className={`payment-channel${paymentMethod === p.id ? " active" : ""}`}
+                    >
+                      <input
+                        type="radio"
+                        name="payment_method"
+                        checked={paymentMethod === p.id}
+                        disabled={isSubmitting}
+                        onChange={() => setPaymentMethod(p.id)}
+                      />
+                      <span className="channel-title">{p.title}</span>
+                      <PaymentIcon type={p.icon} />
+                    </label>
+                  ))}
+                </div>
+              </article>
+            </section>
+
+            {/* Kolom Kanan: Item Review & Breakdown Biaya */}
+            <aside className="checkout-summary-sidebar">
+              <div className="order-final-card">
+                <h3>Order Review</h3>
+
+                {previewLoading ? (
+                  <CheckoutSummarySkeleton />
+                ) : activePreview && activePreview.shops.length > 0 ? (
+                  <>
+                    {activePreview.shopCount > 1 && (
+                      <div className="checkout-split-banner" role="status">
+                        <span>
+                          Split into {activePreview.shopCount} shop orders · Independent escrow per shop
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="checkout-shop-groups">
+                      {activePreview.shops.map((shop) => (
+                        <section className="checkout-shop-group" key={shop.shopId}>
+                          <header className="checkout-shop-group-header">
+                            <span>{shop.shopName}</span>
+                            <span className="checkout-shop-count">
+                              {shop.itemCount} {shop.itemCount === 1 ? "item" : "items"}
+                            </span>
+                          </header>
+                          <ul className="checkout-item-preview">
+                            {shop.items.map((item) => (
+                              <li
+                                className="preview-row"
+                                key={`${shop.shopId}-${item.productId}-${item.variantId ?? "default"}`}
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={item.imageUrl || "/mock-thumb.jpg"}
+                                  alt={item.itemTitle}
+                                  className="mini-thumb"
+                                />
+                                <div className="mini-details">
+                                  <h5>{item.itemTitle}</h5>
+                                  <span>
+                                    Qty: {item.quantity} × {formatUSD(item.unitPrice)}
+                                    {item.variantTitle ? ` (${item.variantTitle})` : ""}
+                                  </span>
+                                </div>
+                                <span className="item-subtotal">
+                                  {formatUSD(item.totalPrice)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                          <div className="checkout-shop-subtotal-row">
+                            <span>
+                              Shop Total (incl. {formatUSD(shop.shippingFee)} shipping)
+                            </span>
+                            <strong>{formatUSD(shop.totalAmount)}</strong>
+                          </div>
+                        </section>
+                      ))}
+                    </div>
+
+                    <div className="cost-breakdown">
+                      <div className="cost-row">
+                        <span>Items Subtotal</span>
+                        <span>{formatUSD(activePreview.summary.subtotal)}</span>
+                      </div>
+                      <div className="cost-row">
+                        <span>Shipping Fee ({activePreview.shopCount} {activePreview.shopCount === 1 ? "shop" : "shops"})</span>
+                        <span>{formatUSD(activePreview.summary.shippingFee)}</span>
+                      </div>
+                      <div className="cost-row">
+                        <span>Escrow Platform Fee</span>
+                        <span>{formatUSD(activePreview.summary.platformFee)}</span>
+                      </div>
+                      <div className="cost-row">
+                        <span>Tax</span>
+                        <span>{formatUSD(activePreview.summary.taxAmount)}</span>
+                      </div>
+                      <hr className="divider" />
+                      <div className="cost-total-row">
+                        <span>Grand Total</span>
+                        <span className="final-price">
+                          {formatUSD(activePreview.summary.totalAmount)}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="checkout-empty-summary">
+                    <p>No checkout items loaded from your cart.</p>
+                    <Link href="/cart" className="checkout-link-btn">
+                      Return to Cart
+                    </Link>
+                  </div>
+                )}
+
                 <button
                   type="button"
-                  className="btn-change-address"
-                  onClick={openAddressModal}
+                  className={`btn-place-order${isSubmitting ? " loading" : ""}`}
+                  onClick={handlePlaceOrder}
+                  disabled={!canSubmit}
+                  aria-busy={isSubmitting}
                 >
-                  Change Address
+                  {isSubmitting ? (
+                    <>
+                      <span className="spinner" aria-hidden="true" />
+                      <span>Processing Escrow Payment...</span>
+                    </>
+                  ) : (
+                    <>
+                      <LockIcon />
+                      <span>Pay &amp; Activate Escrow Protection</span>
+                    </>
+                  )}
                 </button>
-              </header>
-              <div className="selected-address-box">
-                <span className="badge-default-address">Primary</span>
-                <p className="recipient-name">
-                  {address.name} <span className="phone">({address.phone})</span>
-                </p>
-                <p className="full-address">{address.full}</p>
               </div>
-            </article>
-
-            {/* Langkah 2: Opsi Pengiriman & Ekspedisi */}
-            <article className="checkout-card courier-card">
-              <header className="card-header">
-                <div className="title-box">
-                  <TruckIcon />
-                  <h2>Delivery Service</h2>
-                </div>
-              </header>
-              <div className="courier-option-group">
-                {COURIERS.map((c) => (
-                  <label
-                    key={c.id}
-                    className={`courier-option${courier === c.id ? " active" : ""}`}
-                  >
-                    <input
-                      type="radio"
-                      name="courier"
-                      checked={courier === c.id}
-                      onChange={() => setCourier(c.id)}
-                    />
-                    <div className="courier-meta">
-                      <span className="courier-name">{c.name}</span>
-                      <span className="courier-desc">{c.desc}</span>
-                    </div>
-                    <span className="courier-price">{formatUSD(c.price)}</span>
-                  </label>
-                ))}
-              </div>
-            </article>
-
-            {/* Langkah 3: Metode Pembayaran Bergaransi Escrow */}
-            <article className="checkout-card payment-method-card">
-              <header className="card-header">
-                <div className="title-box">
-                  <CreditCardIcon />
-                  <h2>Payment Method</h2>
-                </div>
-              </header>
-
-              <div className="escrow-banner-highlight">
-                <ShieldLockIcon />
-                <div className="escrow-text">
-                  <h4>100% SocMark Escrow Protection</h4>
-                  <p>
-                    Dana Anda disimpan secara aman di rekening penampungan resmi
-                    SocMark dan baru diteruskan ke rekening penjual setelah Anda
-                    mengonfirmasi barang diterima dengan baik.
-                  </p>
-                </div>
-              </div>
-
-              <div className="payment-options-accordion">
-                {PAYMENTS.map((p) => (
-                  <label
-                    key={p.id}
-                    className={`payment-channel${paymentMethod === p.id ? " active" : ""}`}
-                  >
-                    <input
-                      type="radio"
-                      name="payment_method"
-                      checked={paymentMethod === p.id}
-                      onChange={() => setPaymentMethod(p.id)}
-                    />
-                    <span className="channel-title">{p.title}</span>
-                    <PaymentIcon type={p.icon} />
-                  </label>
-                ))}
-              </div>
-            </article>
-          </section>
-
-          {/* Kolom Kanan: Item Review & Breakdown Biaya */}
-          <aside className="checkout-summary-sidebar">
-            <div className="order-final-card">
-              <h3>Order Review</h3>
-              {errorMessage && <AlertBanner type="error" message={errorMessage} />}
-              {previewLoading && (
-                <p style={{ fontSize: "0.875rem", color: "#6b7280", marginBottom: "0.75rem" }}>
-                  Loading live checkout totals...
-                </p>
-              )}
-              <ul className="checkout-item-preview">
-                {activePreview ? (
-                  activePreview.shops.flatMap((shop) =>
-                    shop.items.map((item) => (
-                      <li
-                        className="preview-row"
-                        key={`${shop.shopId}-${item.productId}-${item.variantId ?? "default"}`}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={item.imageUrl || "/mock-thumb.jpg"}
-                          alt={item.itemTitle}
-                          className="mini-thumb"
-                        />
-                        <div className="mini-details">
-                          <h5>{item.itemTitle}</h5>
-                          <span>
-                            {shop.shopName} · Qty: {item.quantity} × {formatUSD(item.unitPrice)}
-                            {item.variantTitle ? ` (${item.variantTitle})` : ""}
-                          </span>
-                        </div>
-                        <span className="item-subtotal">{formatUSD(item.totalPrice)}</span>
-                      </li>
-                    )),
-                  )
-                ) : (
-                  <li className="preview-row">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src="/mock-thumb.jpg" alt="Product" className="mini-thumb" />
-                    <div className="mini-details">
-                      <h5>{ITEM.name}</h5>
-                      <span>
-                        Qty: {ITEM.qty} × {formatUSD(ITEM.price)} ({ITEM.variant})
-                      </span>
-                    </div>
-                    <span className="item-subtotal">{formatUSD(itemsSubtotal)}</span>
-                  </li>
-                )}
-              </ul>
-
-              <div className="cost-breakdown">
-                <div className="cost-row">
-                  <span>Items Subtotal</span>
-                  <span>{formatUSD(itemsSubtotal)}</span>
-                </div>
-                <div className="cost-row">
-                  <span>Shipping Fee</span>
-                  <span>{formatUSD(shippingFee)}</span>
-                </div>
-                <div className="cost-row">
-                  <span>Escrow Platform Fee</span>
-                  <span>{formatUSD(platformFee)}</span>
-                </div>
-                {taxAmount > 0 && (
-                  <div className="cost-row">
-                    <span>Estimated Tax</span>
-                    <span>{formatUSD(taxAmount)}</span>
-                  </div>
-                )}
-                {discountAmount > 0 && (
-                  <div className="cost-row discount">
-                    <span>Voucher Applied</span>
-                    <span>-{formatUSD(discountAmount)}</span>
-                  </div>
-                )}
-                <hr className="divider" />
-                <div className="cost-total-row">
-                  <span>Grand Total</span>
-                  <span className="final-price">{formatUSD(grandTotal)}</span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className={`btn-place-order${isLoading ? " loading" : ""}`}
-                onClick={handlePlaceOrder}
-                disabled={isLoading || (useBackend && (previewLoading || !activePreview))}
-                aria-busy={isLoading}
-              >
-                {isLoading ? (
-                  <>
-                    <span className="spinner" aria-hidden="true" />
-                    <span>Processing Payment...</span>
-                  </>
-                ) : (
-                  <>
-                    <LockIcon />
-                    <span>Pay &amp; Activate Escrow Protection</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </aside>
-        </div>
+            </aside>
+          </div>
+        )}
 
         {/* Modal Ganti Alamat */}
         {showAddressModal && (
@@ -563,7 +697,9 @@ export default function CheckoutPage() {
               onClick={(e) => e.stopPropagation()}
               onSubmit={saveAddress}
             >
-              <h3 id="address-modal-title">Change Shipping Address</h3>
+              <h3 id="address-modal-title">
+                {hasValidAddress ? "Change Shipping Address" : "Add Shipping Address"}
+              </h3>
 
               <label className="field">
                 <span>Recipient Name</span>
@@ -571,6 +707,7 @@ export default function CheckoutPage() {
                   type="text"
                   value={draft.name}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  placeholder="Recipient full name"
                   required
                 />
               </label>
@@ -580,6 +717,7 @@ export default function CheckoutPage() {
                   type="tel"
                   value={draft.phone}
                   onChange={(e) => setDraft({ ...draft, phone: e.target.value })}
+                  placeholder="+62 812-xxxx-xxxx"
                   required
                 />
               </label>
@@ -589,6 +727,7 @@ export default function CheckoutPage() {
                   rows={3}
                   value={draft.full}
                   onChange={(e) => setDraft({ ...draft, full: e.target.value })}
+                  placeholder="Street, building, city, and postal code"
                   required
                 />
               </label>

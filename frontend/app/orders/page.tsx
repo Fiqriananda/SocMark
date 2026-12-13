@@ -588,6 +588,18 @@ export default function OrdersPage() {
         setErrorMessage("");
         const firstShipped = mapped.find((order) => order.status === "Shipped");
         setExpandedOrders(firstShipped ? new Set([firstShipped.id]) : new Set());
+        if (typeof window !== "undefined") {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get("checkout") === "success") {
+            const ordersParam = params.get("orders");
+            const countParam = params.get("count");
+            setToast(
+              ordersParam
+                ? `Payment confirmed! Escrow active for ${ordersParam}.`
+                : `Payment confirmed! ${countParam ?? "Your"} order(s) are now secured in Escrow.`,
+            );
+          }
+        }
       } catch (err) {
         if (cancelled) return;
         setErrorMessage(

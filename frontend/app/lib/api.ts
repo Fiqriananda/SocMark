@@ -497,3 +497,209 @@ export async function fetchFollowing(
     'Gagal memuat daftar diikuti.',
   );
 }
+
+// ================= Multi-Shop Checkout & Escrow API (#42 / #48) =================
+
+export type CheckoutCourier = 'express' | 'standard';
+export type CheckoutPaymentMethod = 'va' | 'card' | 'wallet';
+
+export interface CheckoutShippingAddressDto {
+  name: string;
+  phone: string;
+  full: string;
+  city?: string;
+  postalCode?: string;
+  country?: string;
+  notes?: string;
+}
+
+export interface CheckoutItemInputDto {
+  productId: string;
+  variantId?: string;
+  quantity: number;
+}
+
+export interface CheckoutPreviewItemDto {
+  productId: string;
+  variantId: string | null;
+  itemTitle: string;
+  variantTitle: string | null;
+  unitPrice: number;
+  quantity: number;
+  totalPrice: number;
+  imageUrl: string | null;
+}
+
+export interface CheckoutPreviewShopDto {
+  shopId: string;
+  shopName: string;
+  shopSlug: string;
+  itemCount: number;
+  subtotal: number;
+  shippingFee: number;
+  platformFee: number;
+  taxAmount: number;
+  totalAmount: number;
+  netSellerPayout: number;
+  items: CheckoutPreviewItemDto[];
+}
+
+export interface CheckoutPreviewResponseDto {
+  courier: CheckoutCourier;
+  courierLabel: string;
+  paymentMethod: CheckoutPaymentMethod | null;
+  currency: string;
+  shopCount: number;
+  itemCount: number;
+  shops: CheckoutPreviewShopDto[];
+  summary: {
+    subtotal: number;
+    shippingFee: number;
+    platformFee: number;
+    taxAmount: number;
+    totalAmount: number;
+  };
+}
+
+export interface CheckoutEscrowDto {
+  id: string;
+  orderId: string;
+  paymentProcessorRef: string;
+  paymentStatus: string;
+  grossAmount: number;
+  netSellerPayout: number;
+  payoutReleaseDue: string | null;
+  releasedAt: string | null;
+  createdAt: string;
+}
+
+export interface CheckoutOrderDto {
+  id: string;
+  orderNumber: string;
+  buyerId: string;
+  shopId: string;
+  status: string;
+  subtotal: number;
+  shippingFee: number;
+  platformFee: number;
+  taxAmount: number;
+  totalAmount: number;
+  shippingAddress: CheckoutShippingAddressDto;
+  shippingCarrier: string | null;
+  trackingNumber: string | null;
+  createdAt: string;
+  updatedAt: string;
+  shop: {
+    id: string;
+    shopName: string;
+    slug: string;
+    logoUrl: string | null;
+  } | null;
+  items: Array<{
+    id: string;
+    productId: string;
+    variantId: string | null;
+    itemTitle: string;
+    variantTitle: string | null;
+    unitPrice: number;
+    quantity: number;
+    totalPrice: number;
+    imageUrl: string | null;
+  }>;
+  escrowTransaction: CheckoutEscrowDto | null;
+  escrowStatus: string | null;
+}
+
+export interface CheckoutCreateResponseDto {
+  orderCount: number;
+  paymentMethod: CheckoutPaymentMethod;
+  courier: CheckoutCourier;
+  totalAmount: number;
+  orders: CheckoutOrderDto[];
+}
+
+export interface ApiCartItemDto {
+  id: string;
+  productId: string;
+  name: string;
+  thumbnail: string;
+  variantId: string | null;
+  variantName: string | null;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  inventoryQuantity: number | null;
+  isAvailable: boolean;
+  sourcePostId: string | null;
+}
+
+export interface ApiCartResponseDto {
+  cartItemCount: number;
+  subtotal: number;
+  shops: Array<{
+    shopId: string;
+    shopName: string;
+    itemCount: number;
+    subtotal: number;
+    items: ApiCartItemDto[];
+  }>;
+}
+
+export async function fetchServerCart(): Promise<ApiCartResponseDto> {
+  return requestApiJson<ApiCartResponseDto>(
+    '/api/v1/cart/items',
+    { method: 'GET' },
+    'Failed to load shopping cart.',
+  );
+}
+
+export async function previewCheckout(payload: {
+  courier?: CheckoutCourier;
+  paymentMethod?: CheckoutPaymentMethod;
+  cartItemIds?: string[];
+  items?: CheckoutItemInputDto[];
+  shippingAddress?: CheckoutShippingAddressDto;
+}): Promise<CheckoutPreviewResponseDto> {
+  return requestApiJson<CheckoutPreviewResponseDto>(
+    '/api/v1/checkout/preview',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Failed to load checkout summary.',
+  );
+}
+
+export async function createCheckout(payload: {
+  shippingAddress: CheckoutShippingAddressDto;
+  paymentMethod: CheckoutPaymentMethod;
+  courier?: CheckoutCourier;
+  cartItemIds?: string[];
+  items?: CheckoutItemInputDto[];
+}): Promise<CheckoutCreateResponseDto> {
+  return requestApiJson<CheckoutCreateResponseDto>(
+    '/api/v1/checkout',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Failed to create checkout order.',
+  );
+}
+
+export async function payCheckoutOrder(
+  orderId: string,
+  payload: {
+    paymentMethod?: CheckoutPaymentMethod;
+    paymentProcessorRef?: string;
+  } = {},
+): Promise<CheckoutOrderDto> {
+  return requestApiJson<CheckoutOrderDto>(
+    `/api/v1/checkout/${encodeURIComponent(orderId)}/pay`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Failed to confirm escrow payment.',
+  );
+}

@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { fetchServerCart, HAS_API } from "../lib/api";
 import { readStorage, STORAGE_KEYS, writeStorage } from "../lib/session";
 
 export interface CartItem {
@@ -37,6 +38,8 @@ interface CartContextValue {
   addCartItem: (item: NewCartItem) => void;
   setItemQuantity: (id: string, quantity: number) => void;
   removeCartItem: (id: string) => void;
+  clearCart: () => void;
+  refreshCart: () => Promise<void>;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -78,11 +81,45 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [hydrated, setHydrated] = useState(false);
 
+  const refreshCart = useCallback(async () => {
+    const token = readStorage(STORAGE_KEYS.token);
+    if (!HAS_API || !token) {
+      setItems(readCartItems());
+      return;
+    }
+
+    try {
+      const serverCart = await fetchServerCart();
+      const mapped: CartItem[] = serverCart.shops.flatMap((shop) =>
+        shop.items.map((item) => ({
+          id: item.id,
+          productId: item.productId,
+          title: item.name,
+          unitPrice: item.unitPrice,
+          image: item.thumbnail || "/mock-thumb.jpg",
+          shopId: shop.shopId,
+          shopName: shop.shopName,
+          officialStore: true,
+          variant: item.variantName ?? "Standard",
+          sourceCreator: shop.shopName,
+          sourcePostId: 0,
+          quantity: item.quantity,
+        })),
+      );
+      setItems(mapped);
+    } catch {
+      // Keep current cart state if server sync fails transiently
+    }
+  }, []);
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- rehydrate the client cart from localStorage once
     setItems(readCartItems());
     setHydrated(true);
-  }, []);
+    if (HAS_API && readStorage(STORAGE_KEYS.token)) {
+      void refreshCart();
+    }
+  }, [refreshCart]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -118,13 +155,37 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setItems((previous) => previous.filter((item) => item.id !== id));
   }, []);
 
+  const clearCart = useCallback(() => {
+    setItems([]);
+    writeStorage(STORAGE_KEYS.cartItems, "[]");
+    writeStorage(STORAGE_KEYS.cart, "0");
+  }, []);
+
   const cartCount = useMemo(
     () => items.reduce((total, item) => total + item.quantity, 0),
     [items],
   );
   const value = useMemo(
-    () => ({ hydrated, cartCount, items, addCartItem, setItemQuantity, removeCartItem }),
-    [hydrated, cartCount, items, addCartItem, setItemQuantity, removeCartItem],
+    () => ({
+      hydrated,
+      cartCount,
+      items,
+      addCartItem,
+      setItemQuantity,
+      removeCartItem,
+      clearCart,
+      refreshCart,
+    }),
+    [
+      hydrated,
+      cartCount,
+      items,
+      addCartItem,
+      setItemQuantity,
+      removeCartItem,
+      clearCart,
+      refreshCart,
+    ],
   );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
