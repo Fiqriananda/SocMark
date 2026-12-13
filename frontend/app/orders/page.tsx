@@ -1,20 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import { useAuth } from "../context/AuthContext";
-import { apiFetch } from "../lib/api";
+import {
+  ApiError,
+  confirmOrderDelivery,
+  fetchOrders,
+  submitOrderDispute,
+  updateOrderShipment,
+  type ApiOrder,
+  type ApiOrderStatus,
+  type ApiPaymentStatus,
+  type ApiTrackingEvent,
+} from "../lib/api";
 import "./orders.css";
-
-type ApiOrderStatus =
-  | "pending_payment"
-  | "paid"
-  | "processing"
-  | "shipped"
-  | "delivered"
-  | "completed"
-  | "disputed"
-  | "cancelled";
 
 type OrderStatus =
   | "Pending Payment"
@@ -23,57 +30,7 @@ type OrderStatus =
   | "Completed"
   | "Disputed";
 
-type TrackingEvent = {
-  label: string;
-  time: string;
-};
-
-type ApiOrderItem = {
-  id: string;
-  productId: string;
-  variantId?: string | null;
-  itemTitle: string;
-  variantTitle?: string | null;
-  unitPrice: number;
-  quantity: number;
-  totalPrice: number;
-  imageUrl?: string | null;
-};
-
-type ApiOrder = {
-  id: string;
-  orderNumber: string;
-  status: ApiOrderStatus;
-  subtotal: number;
-  shippingFee: number;
-  platformFee: number;
-  taxAmount: number;
-  totalAmount: number;
-  shippingCarrier?: string | null;
-  trackingNumber?: string | null;
-  createdAt: string;
-  updatedAt: string;
-  shop?: {
-    id: string;
-    shopName: string;
-    slug: string;
-    logoUrl?: string | null;
-  } | null;
-  items: ApiOrderItem[];
-  escrowTransaction?: {
-    id: string;
-    paymentStatus: string;
-    grossAmount: number;
-    netSellerPayout: number;
-    payoutReleaseDue?: string | null;
-    releasedAt?: string | null;
-  } | null;
-  escrowStatus?: string | null;
-  tracking?: {
-    currentStep: number;
-    events: TrackingEvent[];
-  };
-};
+type Filter = "All" | OrderStatus;
 
 type OrderItemView = {
   id: string;
@@ -82,6 +39,7 @@ type OrderItemView = {
   quantity: number;
   unitPrice: number;
   totalPrice: number;
+  imageUrl?: string;
 };
 
 type Order = {
@@ -95,12 +53,18 @@ type Order = {
   status: OrderStatus;
   courier?: string;
   trackingNumber?: string;
-  escrowStatus?: string;
+  escrowStatus?: ApiPaymentStatus;
+  payoutReleaseDue?: string;
+  releasedAt?: string;
   currentStep: number;
-  tracking: TrackingEvent[];
+  tracking: ApiTrackingEvent[];
 };
 
-type Filter = "All" | OrderStatus;
+type ToastState = {
+  type: "success" | "error";
+  message: string;
+};
+
 type IconName =
   | "package"
   | "shop"
@@ -113,22 +77,72 @@ type IconName =
   | "close"
   | "clock";
 
-const FILTERS: { value: Filter; label: string }[] = [
+const FILTERS: { value: Filter; label: string; queryValue?: string }[] = [
   { value: "All", label: "All Orders" },
-  { value: "Pending Payment", label: "Pending Payment" },
-  { value: "In Escrow / Processing", label: "In Escrow" },
-  { value: "Shipped", label: "Shipped" },
-  { value: "Completed", label: "Completed" },
-  { value: "Disputed", label: "Disputed" },
+  { value: "Pending Payment", label: "Pending Payment", queryValue: "pending_payment" },
+  { value: "In Escrow / Processing", label: "In Escrow", queryValue: "processing" },
+  { value: "Shipped", label: "Shipped", queryValue: "shipped" },
+  { value: "Completed", label: "Completed", queryValue: "completed" },
+  { value: "Disputed", label: "Disputed", queryValue: "disputed" },
 ];
 
-const STATUS_LABELS: Record<OrderStatus, string> = {
-  "Pending Payment": "Pending Payment",
-  "In Escrow / Processing": "Processing (Escrow Secured)",
-  Shipped: "Shipped (Escrow Secured)",
-  Completed: "Completed",
-  Disputed: "Dispute in Review",
+const SINGLE_STATUS_QUERY: Partial<Record<Filter, ApiOrderStatus>> = {
+  "Pending Payment": "pending_payment",
+  Completed: "completed",
+  Disputed: "disputed",
 };
+
+const EMPTY_COUNTS: Record<Filter, number> = {
+  All: 0,
+  "Pending Payment": 0,
+  "In Escrow / Processing": 0,
+  Shipped: 0,
+  Completed: 0,
+  Disputed: 0,
+};
+
+const TOAST_AUTO_DISMISS_MS = 4500;
+const DISPUTE_MIN_LENGTH = 10;
+const DISPUTE_MAX_LENGTH = 1000;
+const FILTER_CHANGE_EVENT = "socmark:ordersFilterChange";
+
+function parseFilterFromQuery(raw: string | null): Filter {
+  switch (raw) {
+    case "pending_payment":
+      return "Pending Payment";
+    case "paid":
+    case "processing":
+      return "In Escrow / Processing";
+    case "shipped":
+    case "delivered":
+      return "Shipped";
+    case "completed":
+      return "Completed";
+    case "disputed":
+    case "cancelled":
+      return "Disputed";
+    default:
+      return "All";
+  }
+}
+
+function subscribeOrderFilter(callback: () => void) {
+  window.addEventListener("popstate", callback);
+  window.addEventListener(FILTER_CHANGE_EVENT, callback);
+  return () => {
+    window.removeEventListener("popstate", callback);
+    window.removeEventListener(FILTER_CHANGE_EVENT, callback);
+  };
+}
+
+function getClientOrderFilter(): Filter {
+  const params = new URLSearchParams(window.location.search);
+  return parseFilterFromQuery(params.get("status"));
+}
+
+function getServerOrderFilter(): Filter {
+  return "All";
+}
 
 function mapOrderStatus(status: ApiOrderStatus): OrderStatus {
   switch (status) {
@@ -146,6 +160,32 @@ function mapOrderStatus(status: ApiOrderStatus): OrderStatus {
     case "cancelled":
     default:
       return "Disputed";
+  }
+}
+
+function getStatusBadgeLabel(order: Order): string {
+  switch (order.apiStatus) {
+    case "pending_payment":
+      return "Pending Payment";
+    case "paid":
+      return "Paid (Escrow Secured)";
+    case "processing":
+      return "Processing (Escrow Secured)";
+    case "shipped":
+      return "Shipped (Escrow Secured)";
+    case "delivered":
+      return "Delivered (Awaiting Confirmation)";
+    case "completed":
+      return order.escrowStatus === "released_to_seller"
+        ? "Completed (Escrow Released)"
+        : "Completed";
+    case "cancelled":
+      return order.escrowStatus === "refunded"
+        ? "Cancelled (Refunded)"
+        : "Cancelled";
+    case "disputed":
+    default:
+      return "Dispute in Review";
   }
 }
 
@@ -172,6 +212,7 @@ function mapApiOrder(apiOrder: ApiOrder): Order {
           quantity: item.quantity,
           unitPrice: Number(item.unitPrice),
           totalPrice: Number(item.totalPrice),
+          imageUrl: item.imageUrl ?? undefined,
         }))
       : [
           {
@@ -196,18 +237,22 @@ function mapApiOrder(apiOrder: ApiOrder): Order {
     courier: apiOrder.shippingCarrier ?? undefined,
     trackingNumber: apiOrder.trackingNumber ?? undefined,
     escrowStatus:
-      apiOrder.escrowStatus ?? apiOrder.escrowTransaction?.paymentStatus ?? undefined,
+      apiOrder.escrowTransaction?.paymentStatus ??
+      apiOrder.escrowStatus ??
+      undefined,
+    payoutReleaseDue: apiOrder.escrowTransaction?.payoutReleaseDue ?? undefined,
+    releasedAt: apiOrder.escrowTransaction?.releasedAt ?? undefined,
     currentStep: apiOrder.tracking?.currentStep ?? 0,
     tracking: apiOrder.tracking?.events ?? [],
   };
 }
 
-async function readErrorMessage(res: Response, fallback: string): Promise<string> {
-  const body = (await res.json().catch(() => null)) as
-    | { message?: string | string[] }
-    | null;
-  if (!body?.message) return fallback;
-  return Array.isArray(body.message) ? body.message.join(", ") : body.message;
+function computeStatusCounts(allOrders: Order[]): Record<Filter, number> {
+  const counts: Record<Filter, number> = { ...EMPTY_COUNTS, All: allOrders.length };
+  for (const order of allOrders) {
+    counts[order.status] = (counts[order.status] ?? 0) + 1;
+  }
+  return counts;
 }
 
 function Icon({ name, className = "" }: { name: IconName; className?: string }) {
@@ -298,6 +343,134 @@ function formatPrice(price: number) {
   return `$${price.toFixed(2)}`;
 }
 
+function OrderItemThumb({ imageUrl, title }: { imageUrl?: string; title: string }) {
+  const [failed, setFailed] = useState(false);
+
+  if (imageUrl && !failed) {
+    return (
+      <div className="order-thumb">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={imageUrl}
+          alt={title}
+          className="order-thumb-img"
+          onError={() => setFailed(true)}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="order-thumb" aria-hidden="true">
+      <Icon name="package" />
+    </div>
+  );
+}
+
+function EscrowBanner({ order }: { order: Order }) {
+  const isRefunded = order.escrowStatus === "refunded";
+  const isReleased =
+    order.escrowStatus === "released_to_seller" || order.apiStatus === "completed";
+  const isPendingPayment =
+    order.apiStatus === "pending_payment" || order.escrowStatus === "initiated";
+
+  if (isRefunded) {
+    return (
+      <div className="escrow-order-banner dispute-banner">
+        <Icon name="shield" />
+        <div>
+          <p className="banner-title">
+            Dana sebesar <strong>{formatPrice(order.total)}</strong> telah
+            dikembalikan (Refunded).
+          </p>
+          <p className="banner-note">
+            Pengembalian dana escrow untuk pesanan ini telah diproses.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (order.apiStatus === "cancelled") {
+    return (
+      <div className="escrow-order-banner payment-pending-banner">
+        <Icon name="alert" />
+        <div>
+          <p className="banner-title">Pesanan ini telah dibatalkan</p>
+          <p className="banner-note">
+            Tidak ada dana escrow yang ditahan untuk pesanan ini.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (order.apiStatus === "disputed") {
+    return (
+      <div className="escrow-order-banner dispute-banner">
+        <Icon name="alert" />
+        <div>
+          <p className="banner-title">Dispute sedang ditinjau</p>
+          <p className="banner-note">
+            Dana sebesar {formatPrice(order.total)} tetap aman di escrow hingga tim
+            SocMark menyelesaikan laporan Anda.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isPendingPayment) {
+    return (
+      <div className="escrow-order-banner payment-pending-banner">
+        <Icon name="clock" />
+        <div>
+          <p className="banner-title">Payment is waiting for you</p>
+          <p className="banner-note">
+            Selesaikan pembayaran agar dana Anda terlindungi oleh Escrow SocMark.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isReleased) {
+    return (
+      <div className="escrow-order-banner released-banner">
+        <Icon name="shield" />
+        <div>
+          <p className="banner-title">
+            Dana sebesar <strong>{formatPrice(order.total)}</strong> telah diteruskan
+            ke penjual.
+          </p>
+          <p className="banner-note">
+            {order.releasedAt
+              ? `Dilepas pada ${formatOrderDate(order.releasedAt)}. Terima kasih telah berbelanja di SocMark.`
+              : "Transaksi selesai. Terima kasih telah berbelanja di SocMark."}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="escrow-order-banner">
+      <Icon name="shield" />
+      <div>
+        <p className="banner-title">
+          Dana sebesar <strong>{formatPrice(order.total)}</strong> berada di Escrow
+          SocMark.
+        </p>
+        <p className="banner-note">
+          {order.payoutReleaseDue
+            ? `Dana otomatis dilepas ke penjual pada ${formatOrderDate(order.payoutReleaseDue)} jika tidak ada komplain.`
+            : "Dana otomatis dilepas ke penjual dalam 48 jam setelah barang terkirim jika tidak ada komplain."}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function OrderCard({
   order,
   expanded,
@@ -327,7 +500,8 @@ function OrderCard({
   const canShipOrder =
     isMerchantView &&
     (order.apiStatus === "paid" || order.apiStatus === "processing");
-  const isCompleted = order.status === "Completed";
+  const isCompleted =
+    order.status === "Completed" || order.escrowStatus === "released_to_seller";
 
   return (
     <article className="order-card">
@@ -350,7 +524,7 @@ function OrderCard({
           {order.status === "Pending Payment" && <Icon name="clock" />}
           {order.status === "Completed" && <Icon name="check" />}
           {order.status === "Disputed" && <Icon name="alert" />}
-          {STATUS_LABELS[order.status]}
+          {getStatusBadgeLabel(order)}
         </span>
       </header>
 
@@ -364,9 +538,7 @@ function OrderCard({
       <ul className="order-items-list">
         {order.items.map((item) => (
           <li className="order-item" key={item.id}>
-            <div className="order-thumb" aria-hidden="true">
-              <Icon name="package" />
-            </div>
+            <OrderItemThumb imageUrl={item.imageUrl} title={item.title} />
             <div className="order-item-info">
               <h2>{item.title}</h2>
               <p className="variant">{item.variant}</p>
@@ -379,51 +551,7 @@ function OrderCard({
         ))}
       </ul>
 
-      {order.status === "Pending Payment" ? (
-        <div className="escrow-order-banner payment-pending-banner">
-          <Icon name="clock" />
-          <div>
-            <p className="banner-title">Payment is waiting for you</p>
-            <p className="banner-note">
-              Selesaikan pembayaran agar dana Anda terlindungi oleh Escrow SocMark.
-            </p>
-          </div>
-        </div>
-      ) : order.status === "Disputed" ? (
-        <div className="escrow-order-banner dispute-banner">
-          <Icon name="alert" />
-          <div>
-            <p className="banner-title">Dispute sedang ditinjau</p>
-            <p className="banner-note">
-              Dana tetap aman di escrow hingga tim SocMark menyelesaikan laporan Anda.
-            </p>
-          </div>
-        </div>
-      ) : (
-        <div className={`escrow-order-banner ${isCompleted ? "released-banner" : ""}`}>
-          <Icon name="shield" />
-          <div>
-            <p className="banner-title">
-              {isCompleted ? (
-                <>
-                  Dana sebesar <strong>{formatPrice(order.total)}</strong> telah
-                  diteruskan ke penjual.
-                </>
-              ) : (
-                <>
-                  Dana sebesar <strong>{formatPrice(order.total)}</strong> berada di
-                  Escrow SocMark.
-                </>
-              )}
-            </p>
-            <p className="banner-note">
-              {isCompleted
-                ? "Transaksi selesai. Terima kasih telah berbelanja di SocMark."
-                : "Dana otomatis dilepas ke penjual dalam 48 jam setelah barang terkirim jika tidak ada komplain."}
-            </p>
-          </div>
-        </div>
-      )}
+      <EscrowBanner order={order} />
 
       {order.tracking.length > 0 && (
         <section
@@ -456,7 +584,7 @@ function OrderCard({
                 return (
                   <li
                     className={`step-point${done ? " done" : ""}${active ? " active" : ""}`}
-                    key={event.label}
+                    key={`${event.label}-${index}`}
                   >
                     <span className="circle-node">
                       {done ? (
@@ -520,14 +648,19 @@ function OrderCard({
 }
 
 export default function OrdersPage() {
-  const { status: authStatus, activeRole } = useAuth();
+  const { status: authStatus, activeRole, logout } = useAuth();
   const isMerchantView = activeRole === "merchant";
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [statusCounts, setStatusCounts] = useState<Record<Filter, number>>(EMPTY_COUNTS);
   const [loadedKey, setLoadedKey] = useState<string>("");
   const [reloadToken, setReloadToken] = useState(0);
   const [errorMessage, setErrorMessage] = useState("");
-  const [activeFilter, setActiveFilter] = useState<Filter>("All");
+  const activeFilter = useSyncExternalStore(
+    subscribeOrderFilter,
+    getClientOrderFilter,
+    getServerOrderFilter,
+  );
   const [expandedOrders, setExpandedOrders] = useState<Set<string>>(new Set());
   const [confirmationOrder, setConfirmationOrder] = useState<Order | null>(null);
   const [disputeOrder, setDisputeOrder] = useState<Order | null>(null);
@@ -536,10 +669,45 @@ export default function OrdersPage() {
   const [shippingCarrier, setShippingCarrier] = useState("");
   const [trackingNumber, setTrackingNumber] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<ToastState | null>(null);
 
+  const countsLoadedForRef = useRef<string>("");
+
+  // Auto-dismiss toast notifications after a short delay.
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => {
+      setToast(null);
+    }, TOAST_AUTO_DISMISS_MS);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const handleSelectFilter = useCallback((nextFilter: Filter) => {
+    const url = new URL(window.location.href);
+    const queryValue = FILTERS.find((item) => item.value === nextFilter)?.queryValue;
+    if (queryValue) url.searchParams.set("status", queryValue);
+    else url.searchParams.delete("status");
+    window.history.replaceState(null, "", url.toString());
+    window.dispatchEvent(new Event(FILTER_CHANGE_EVENT));
+  }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    setConfirmationOrder(null);
+    setDisputeOrder(null);
+    setShipOrder(null);
+    setOrders([]);
+    setStatusCounts(EMPTY_COUNTS);
+    setErrorMessage("");
+    logout();
+    setToast({
+      type: "error",
+      message: "Sesi Anda telah berakhir. Silakan masuk kembali.",
+    });
+  }, [logout]);
+
+  const countsScopeKey = `${activeRole}:${reloadToken}`;
   const requestKey =
-    authStatus === "authenticated" ? `${activeRole}:${reloadToken}` : "";
+    authStatus === "authenticated" ? `${countsScopeKey}:${activeFilter}` : "";
   const loading =
     authStatus === "loading" ||
     (authStatus === "authenticated" && loadedKey !== requestKey);
@@ -548,22 +716,50 @@ export default function OrdersPage() {
     if (authStatus !== "authenticated") return;
     let cancelled = false;
 
-    async function fetchOrders() {
+    async function loadOrders() {
       try {
-        const res = await apiFetch("/api/v1/orders?limit=50");
-        if (!res.ok) {
-          const msg = await readErrorMessage(res, "Gagal memuat daftar pesanan.");
-          throw new Error(msg);
+        const singleStatus = SINGLE_STATUS_QUERY[activeFilter];
+        const needsCountsRefresh = countsLoadedForRef.current !== countsScopeKey;
+
+        if (singleStatus) {
+          const [filteredRes, allRes] = await Promise.all([
+            fetchOrders({ status: singleStatus, limit: 50 }),
+            needsCountsRefresh ? fetchOrders({ limit: 50 }) : Promise.resolve(null),
+          ]);
+          if (cancelled) return;
+
+          const mappedFiltered = (filteredRes.data ?? []).map(mapApiOrder);
+          setOrders(mappedFiltered);
+          if (allRes) {
+            setStatusCounts(computeStatusCounts((allRes.data ?? []).map(mapApiOrder)));
+            countsLoadedForRef.current = countsScopeKey;
+          }
+          setErrorMessage("");
+          const firstShipped = mappedFiltered.find((order) => order.status === "Shipped");
+          setExpandedOrders(firstShipped ? new Set([firstShipped.id]) : new Set());
+        } else {
+          const allRes = await fetchOrders({ limit: 50 });
+          if (cancelled) return;
+
+          const mappedAll = (allRes.data ?? []).map(mapApiOrder);
+          setStatusCounts(computeStatusCounts(mappedAll));
+          countsLoadedForRef.current = countsScopeKey;
+
+          const visible =
+            activeFilter === "All"
+              ? mappedAll
+              : mappedAll.filter((order) => order.status === activeFilter);
+          setOrders(visible);
+          setErrorMessage("");
+          const firstShipped = visible.find((order) => order.status === "Shipped");
+          setExpandedOrders(firstShipped ? new Set([firstShipped.id]) : new Set());
         }
-        const payload = (await res.json()) as { data?: ApiOrder[] };
-        if (cancelled) return;
-        const mapped = (payload.data ?? []).map(mapApiOrder);
-        setOrders(mapped);
-        setErrorMessage("");
-        const firstShipped = mapped.find((order) => order.status === "Shipped");
-        setExpandedOrders(firstShipped ? new Set([firstShipped.id]) : new Set());
       } catch (err) {
         if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
         setErrorMessage(
           err instanceof Error ? err.message : "Gagal memuat daftar pesanan.",
         );
@@ -575,16 +771,17 @@ export default function OrdersPage() {
       }
     }
 
-    void fetchOrders();
+    void loadOrders();
     return () => {
       cancelled = true;
     };
-  }, [authStatus, requestKey]);
-
-  const visibleOrders =
-    activeFilter === "All"
-      ? orders
-      : orders.filter((order) => order.status === activeFilter);
+  }, [
+    authStatus,
+    activeFilter,
+    countsScopeKey,
+    requestKey,
+    handleUnauthorized,
+  ]);
 
   function toggleTracking(id: string) {
     setExpandedOrders((current) => {
@@ -595,62 +792,79 @@ export default function OrdersPage() {
     });
   }
 
-  function replaceOrderInState(updatedApiOrder: ApiOrder) {
+  function applyUpdatedOrder(previousStatus: OrderStatus, updatedApiOrder: ApiOrder) {
     const mapped = mapApiOrder(updatedApiOrder);
-    setOrders((current) =>
-      current.map((order) => (order.id === mapped.id ? mapped : order)),
-    );
+
+    setOrders((current) => {
+      if (activeFilter !== "All" && mapped.status !== activeFilter) {
+        return current.filter((order) => order.id !== mapped.id);
+      }
+      return current.map((order) => (order.id === mapped.id ? mapped : order));
+    });
+
+    if (previousStatus !== mapped.status) {
+      setStatusCounts((current) => ({
+        ...current,
+        [previousStatus]: Math.max(0, (current[previousStatus] ?? 0) - 1),
+        [mapped.status]: (current[mapped.status] ?? 0) + 1,
+      }));
+    }
   }
 
   async function confirmDelivery() {
     if (!confirmationOrder || submitting) return;
     setSubmitting(true);
     try {
-      const res = await apiFetch(
-        `/api/v1/orders/${confirmationOrder.id}/confirm-delivery`,
-        { method: "POST" },
-      );
-      if (!res.ok) {
-        throw new Error(
-          await readErrorMessage(res, "Gagal mengkonfirmasi pengiriman."),
-        );
-      }
-      const updated = (await res.json()) as ApiOrder;
-      replaceOrderInState(updated);
-      setToast(
-        `Payment for order #${confirmationOrder.orderNumber} has been released.`,
-      );
+      const updated = await confirmOrderDelivery(confirmationOrder.id);
+      applyUpdatedOrder(confirmationOrder.status, updated);
+      setToast({
+        type: "success",
+        message: `Payment for order #${confirmationOrder.orderNumber} has been released.`,
+      });
       setConfirmationOrder(null);
     } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : "Gagal mengkonfirmasi pengiriman.",
-      );
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setToast({
+        type: "error",
+        message:
+          err instanceof Error ? err.message : "Gagal mengkonfirmasi pengiriman.",
+      });
     } finally {
       setSubmitting(false);
     }
   }
 
+  const trimmedDisputeReason = disputeReason.trim();
+  const isDisputeReasonValid =
+    trimmedDisputeReason.length >= DISPUTE_MIN_LENGTH &&
+    trimmedDisputeReason.length <= DISPUTE_MAX_LENGTH;
+
   async function submitDispute(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const trimmed = disputeReason.trim();
-    if (!disputeOrder || trimmed.length < 10 || submitting) return;
+    if (!disputeOrder || !isDisputeReasonValid || submitting) return;
 
     setSubmitting(true);
     try {
-      const res = await apiFetch(`/api/v1/orders/${disputeOrder.id}/dispute`, {
-        method: "POST",
-        body: JSON.stringify({ reason: trimmed }),
+      const updated = await submitOrderDispute(disputeOrder.id, trimmedDisputeReason);
+      applyUpdatedOrder(disputeOrder.status, updated);
+      setToast({
+        type: "success",
+        message: `Dispute for order #${disputeOrder.orderNumber} has been submitted.`,
       });
-      if (!res.ok) {
-        throw new Error(await readErrorMessage(res, "Gagal mengirim dispute."));
-      }
-      const updated = (await res.json()) as ApiOrder;
-      replaceOrderInState(updated);
-      setToast(`Dispute for order #${disputeOrder.orderNumber} has been submitted.`);
       setDisputeOrder(null);
       setDisputeReason("");
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "Gagal mengirim dispute.");
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setToast({
+        type: "error",
+        message: err instanceof Error ? err.message : "Gagal mengirim dispute.",
+      });
     } finally {
       setSubmitting(false);
     }
@@ -664,30 +878,30 @@ export default function OrdersPage() {
 
     setSubmitting(true);
     try {
-      const res = await apiFetch(`/api/v1/orders/${shipOrder.id}/ship`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          shippingCarrier: shippingCarrier.trim(),
-          trackingNumber: trackingNumber.trim(),
-        }),
+      const updated = await updateOrderShipment(shipOrder.id, {
+        shippingCarrier: shippingCarrier.trim(),
+        trackingNumber: trackingNumber.trim(),
       });
-      if (!res.ok) {
-        throw new Error(
-          await readErrorMessage(res, "Gagal memperbarui informasi pengiriman."),
-        );
-      }
-      const updated = (await res.json()) as ApiOrder;
-      replaceOrderInState(updated);
-      setToast(
-        `Tracking number updated for order #${shipOrder.orderNumber}.`,
-      );
+      applyUpdatedOrder(shipOrder.status, updated);
+      setToast({
+        type: "success",
+        message: `Tracking number updated for order #${shipOrder.orderNumber}.`,
+      });
       setShipOrder(null);
       setShippingCarrier("");
       setTrackingNumber("");
     } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : "Gagal memperbarui informasi pengiriman.",
-      );
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setToast({
+        type: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui informasi pengiriman.",
+      });
     } finally {
       setSubmitting(false);
     }
@@ -715,17 +929,14 @@ export default function OrdersPage() {
 
           <nav className="orders-tabs" aria-label="Filter orders">
             {FILTERS.map(({ value, label }) => {
-              const count =
-                value === "All"
-                  ? orders.length
-                  : orders.filter((order) => order.status === value).length;
+              const count = statusCounts[value] ?? 0;
               return (
                 <button
                   className={`tab-item${activeFilter === value ? " active" : ""}`}
                   type="button"
                   key={value}
                   aria-pressed={activeFilter === value}
-                  onClick={() => setActiveFilter(value)}
+                  onClick={() => handleSelectFilter(value)}
                 >
                   {label}
                   <span>{count}</span>
@@ -747,8 +958,7 @@ export default function OrdersPage() {
                   : FILTERS.find((filter) => filter.value === activeFilter)?.label}
               </h2>
               <span>
-                {visibleOrders.length}{" "}
-                {visibleOrders.length === 1 ? "order" : "orders"}
+                {orders.length} {orders.length === 1 ? "order" : "orders"}
               </span>
             </div>
 
@@ -782,9 +992,9 @@ export default function OrdersPage() {
                   Retry
                 </button>
               </div>
-            ) : visibleOrders.length > 0 ? (
+            ) : orders.length > 0 ? (
               <div className="orders-list">
-                {visibleOrders.map((order) => (
+                {orders.map((order) => (
                   <OrderCard
                     key={order.id}
                     order={order}
@@ -811,7 +1021,7 @@ export default function OrdersPage() {
                 </span>
                 <h3>No orders in this category</h3>
                 <p>Pesanan dengan status ini akan muncul di sini.</p>
-                <button type="button" onClick={() => setActiveFilter("All")}>
+                <button type="button" onClick={() => handleSelectFilter("All")}>
                   View all orders
                 </button>
               </div>
@@ -824,7 +1034,9 @@ export default function OrdersPage() {
         <div
           className="orders-modal-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setConfirmationOrder(null);
+            if (!submitting && event.target === event.currentTarget) {
+              setConfirmationOrder(null);
+            }
           }}
         >
           <section
@@ -837,6 +1049,7 @@ export default function OrdersPage() {
               className="modal-close"
               type="button"
               aria-label="Close dialog"
+              disabled={submitting}
               onClick={() => setConfirmationOrder(null)}
             >
               <Icon name="close" />
@@ -855,6 +1068,7 @@ export default function OrdersPage() {
               <button
                 className="btn-modal-secondary"
                 type="button"
+                disabled={submitting}
                 onClick={() => setConfirmationOrder(null)}
               >
                 Not yet
@@ -876,7 +1090,9 @@ export default function OrdersPage() {
         <div
           className="orders-modal-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setDisputeOrder(null);
+            if (!submitting && event.target === event.currentTarget) {
+              setDisputeOrder(null);
+            }
           }}
         >
           <section
@@ -889,6 +1105,7 @@ export default function OrdersPage() {
               className="modal-close"
               type="button"
               aria-label="Close dialog"
+              disabled={submitting}
               onClick={() => setDisputeOrder(null)}
             >
               <Icon name="close" />
@@ -908,17 +1125,20 @@ export default function OrdersPage() {
                 value={disputeReason}
                 onChange={(event) => setDisputeReason(event.target.value)}
                 placeholder="Contoh: barang yang diterima rusak atau tidak sesuai deskripsi..."
-                minLength={10}
-                maxLength={1000}
+                minLength={DISPUTE_MIN_LENGTH}
+                maxLength={DISPUTE_MAX_LENGTH}
+                disabled={submitting}
                 required
               />
               <span className="form-hint">
-                Minimum 10 characters · {disputeReason.length}/1000
+                {DISPUTE_MIN_LENGTH}–{DISPUTE_MAX_LENGTH} characters ·{" "}
+                {trimmedDisputeReason.length}/{DISPUTE_MAX_LENGTH}
               </span>
               <div className="modal-actions">
                 <button
                   className="btn-modal-secondary"
                   type="button"
+                  disabled={submitting}
                   onClick={() => setDisputeOrder(null)}
                 >
                   Cancel
@@ -926,7 +1146,7 @@ export default function OrdersPage() {
                 <button
                   className="btn-primary"
                   type="submit"
-                  disabled={disputeReason.trim().length < 10 || submitting}
+                  disabled={!isDisputeReasonValid || submitting}
                 >
                   {submitting ? "Submitting..." : "Submit dispute"}
                 </button>
@@ -940,7 +1160,9 @@ export default function OrdersPage() {
         <div
           className="orders-modal-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setShipOrder(null);
+            if (!submitting && event.target === event.currentTarget) {
+              setShipOrder(null);
+            }
           }}
         >
           <section
@@ -953,6 +1175,7 @@ export default function OrdersPage() {
               className="modal-close"
               type="button"
               aria-label="Close dialog"
+              disabled={submitting}
               onClick={() => setShipOrder(null)}
             >
               <Icon name="close" />
@@ -973,6 +1196,7 @@ export default function OrdersPage() {
                 onChange={(event) => setShippingCarrier(event.target.value)}
                 placeholder="Contoh: J&T Express"
                 maxLength={64}
+                disabled={submitting}
                 required
               />
               <label htmlFor="tracking-number">Tracking number</label>
@@ -983,12 +1207,14 @@ export default function OrdersPage() {
                 onChange={(event) => setTrackingNumber(event.target.value)}
                 placeholder="Contoh: JT889210293"
                 maxLength={128}
+                disabled={submitting}
                 required
               />
               <div className="modal-actions">
                 <button
                   className="btn-modal-secondary"
                   type="button"
+                  disabled={submitting}
                   onClick={() => setShipOrder(null)}
                 >
                   Cancel
@@ -1007,13 +1233,16 @@ export default function OrdersPage() {
       )}
 
       {toast && (
-        <div className="orders-toast" role="status">
-          <Icon name="check" />
-          {toast}
+        <div
+          className={`orders-toast${toast.type === "error" ? " orders-toast-error" : ""}`}
+          role={toast.type === "error" ? "alert" : "status"}
+        >
+          <Icon name={toast.type === "error" ? "alert" : "check"} />
+          {toast.message}
           <button
             type="button"
             aria-label="Dismiss notification"
-            onClick={() => setToast("")}
+            onClick={() => setToast(null)}
           >
             <Icon name="close" />
           </button>
