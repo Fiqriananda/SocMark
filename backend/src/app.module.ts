@@ -11,6 +11,7 @@ import { RbacModule } from './rbac/rbac.module.js';
 import { ProductsModule } from './products/products.module.js';
 import { PostsModule } from './posts/posts.module.js';
 import { CartModule } from './cart/cart.module.js';
+import { CheckoutModule } from './checkout/checkout.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { AiBotModule } from './ai-bot/ai-bot.module.js';
 import { AdminModule } from './admin/admin.module.js';
@@ -41,6 +42,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ProductsModule,
     PostsModule,
     CartModule,
+    CheckoutModule,
     OrdersModule,
     AiBotModule,
     AdminModule,
