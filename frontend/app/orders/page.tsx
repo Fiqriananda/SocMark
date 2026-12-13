@@ -761,6 +761,19 @@ export default function OrdersPage() {
           const firstShipped = visible.find((order) => order.status === "Shipped");
           setExpandedOrders(firstShipped ? new Set([firstShipped.id]) : new Set());
         }
+        if (typeof window !== "undefined") {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get("checkout") === "success") {
+            const ordersParam = params.get("orders");
+            const countParam = params.get("count");
+            setToast({
+              type: "success",
+              message: ordersParam
+                ? `Payment confirmed! Escrow active for ${ordersParam}.`
+                : `Payment confirmed! ${countParam ?? "Your"} order(s) are now secured in Escrow.`,
+            });
+          }
+        }
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
