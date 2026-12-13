@@ -110,6 +110,7 @@ export default function ProductsPage() {
     const timer = window.setTimeout(() => {
       setDebouncedSearch(search.trim());
       setPage(1);
+      setActiveCategory("All");
     }, 300);
     return () => window.clearTimeout(timer);
   }, [search]);
@@ -202,6 +203,7 @@ export default function ProductsPage() {
   function selectSortOption(value: SortOrder) {
     setSortOrder(value);
     setPage(1);
+    setActiveCategory("All");
     setIsSortOpen(false);
     sortButtonRef.current?.focus();
   }
@@ -251,10 +253,12 @@ export default function ProductsPage() {
     return ["All", ...new Set(names)];
   }, [products]);
 
+  const effectiveCategory = categories.includes(activeCategory) ? activeCategory : "All";
+
   const visibleProducts = useMemo(() => {
-    if (activeCategory === "All") return products;
-    return products.filter((product) => product.category?.name === activeCategory);
-  }, [products, activeCategory]);
+    if (effectiveCategory === "All") return products;
+    return products.filter((product) => product.category?.name === effectiveCategory);
+  }, [products, effectiveCategory]);
 
   return (
     <div className="feed-page-body min-h-screen flex flex-col">
@@ -370,9 +374,9 @@ export default function ProductsPage() {
             <button
               key={category}
               type="button"
-              className={`all-products-category ${activeCategory === category ? "active" : ""}`}
+              className={`all-products-category ${effectiveCategory === category ? "active" : ""}`}
               onClick={() => setActiveCategory(category)}
-              aria-pressed={activeCategory === category}
+              aria-pressed={effectiveCategory === category}
             >
               {category}
             </button>
@@ -483,7 +487,10 @@ export default function ProductsPage() {
             <button
               type="button"
               disabled={page <= 1}
-              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              onClick={() => {
+                setPage((current) => Math.max(1, current - 1));
+                setActiveCategory("All");
+              }}
               className="rounded-lg border border-[#d1d5db] bg-white px-4 py-2 font-semibold text-[#111827] disabled:opacity-40"
             >
               Previous
@@ -494,7 +501,10 @@ export default function ProductsPage() {
             <button
               type="button"
               disabled={page >= meta.totalPages}
-              onClick={() => setPage((current) => current + 1)}
+              onClick={() => {
+                setPage((current) => current + 1);
+                setActiveCategory("All");
+              }}
               className="rounded-lg border border-[#d1d5db] bg-white px-4 py-2 font-semibold text-[#111827] disabled:opacity-40"
             >
               Next
