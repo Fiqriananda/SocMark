@@ -1,11 +1,14 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -16,11 +19,13 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { CurrentUser } from '../common/decorators/active-role.decorator.js';
+import { ActiveRole, CurrentUser } from '../common/decorators/active-role.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { OptionalAuthGuard } from '../common/guards/optional-auth.guard.js';
 import { RbacGuard } from '../common/guards/rbac.guard.js';
+import { CreateCommentDto } from './dto/create-comment.dto.js';
 import { CreatePostDto } from './dto/create-post.dto.js';
+import { QueryCommentsDto } from './dto/query-comments.dto.js';
 import { PostsService } from './posts.service.js';
 
 interface AuthenticatedUser {
@@ -112,5 +117,93 @@ export class PostsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.postsService.toggleLike(user.id, postId);
+  }
+
+  @Get(':id/comments')
+  @UseGuards(OptionalAuthGuard)
+  @ApiOperation({
+    summary: 'List comments of a post',
+    description:
+      'Public, cursor-paginated list of top-level comments (newest first) with nested replies (oldest first) and author info. Send a Bearer token to get the isAuthor flag.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID of the post' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Returns { data, totalCount, nextCursor, hasMore } where each comment has author and replies.',
+  })
+  @ApiResponse({ status: 404, description: 'Post not found.' })
+  getComments(
+    @Param('id', ParseUUIDPipe) postId: string,
+    @Query() query: QueryCommentsDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.postsService.getComments(postId, query, user?.id);
+  }
+
+  @Post(':id/comments')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RbacGuard)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Create a comment or reply',
+    description:
+      'Creates a comment on a post (or a reply when parentCommentId is set) and increments the post commentsCount in the same transaction.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID of the post' })
+  @ApiResponse({
+    status: 201,
+    description: 'Comment created; returns the comment and updated commentsCount.',
+  })
+  @ApiResponse({ status: 400, description: 'Invalid or empty content.' })
+  @ApiResponse({ status: 401, description: 'Unauthorized.' })
+  @ApiResponse({ status: 404, description: 'Post or parent comment not found.' })
+  createComment(
+    @Param('id', ParseUUIDPipe) postId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateCommentDto,
+  ) {
+    return this.postsService.createComment(user.id, postId, dto);
+  }
+
+  @Delete(':id/comments/:commentId')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RbacGuard)
+  @ApiBearerAuth('JWT-auth')
+  @ApiHeader({
+    name: 'X-Active-Role',
+    description: 'Send ADMIN to delete comments written by other users',
+    required: false,
+    example: 'ADMIN',
+  })
+  @ApiOperation({
+    summary: 'Delete a comment',
+    description:
+      'Deletes a comment (and its replies) and decrements the post commentsCount in the same transaction. Only the comment author or a user whose active role is ADMIN may delete.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID of the post' })
+  @ApiParam({ name: 'commentId', description: 'UUID of the comment' })
+  @ApiResponse({
+    status: 200,
+    description: 'Comment deleted; returns deletedCount and updated commentsCount.',
+  })
+  @ApiResponse({ status: 401, description: 'Unauthorized.' })
+  @ApiResponse({
+    status: 403,
+    description: 'Only the author or an ADMIN can delete this comment.',
+  })
+  @ApiResponse({ status: 404, description: 'Post or comment not found.' })
+  deleteComment(
+    @Param('id', ParseUUIDPipe) postId: string,
+    @Param('commentId', ParseUUIDPipe) commentId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @ActiveRole() activeRole: string,
+  ) {
+    return this.postsService.deleteComment(
+      user.id,
+      activeRole === 'ADMIN',
+      postId,
+      commentId,
+    );
   }
 }
