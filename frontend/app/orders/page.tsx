@@ -28,7 +28,8 @@ type OrderStatus =
   | "In Escrow / Processing"
   | "Shipped"
   | "Completed"
-  | "Disputed";
+  | "Disputed"
+  | "Cancelled";
 
 type Filter = "All" | OrderStatus;
 
@@ -84,12 +85,14 @@ const FILTERS: { value: Filter; label: string; queryValue?: string }[] = [
   { value: "Shipped", label: "Shipped", queryValue: "shipped" },
   { value: "Completed", label: "Completed", queryValue: "completed" },
   { value: "Disputed", label: "Disputed", queryValue: "disputed" },
+  { value: "Cancelled", label: "Cancelled", queryValue: "cancelled" },
 ];
 
 const SINGLE_STATUS_QUERY: Partial<Record<Filter, ApiOrderStatus>> = {
   "Pending Payment": "pending_payment",
   Completed: "completed",
   Disputed: "disputed",
+  Cancelled: "cancelled",
 };
 
 const EMPTY_COUNTS: Record<Filter, number> = {
@@ -99,6 +102,7 @@ const EMPTY_COUNTS: Record<Filter, number> = {
   Shipped: 0,
   Completed: 0,
   Disputed: 0,
+  Cancelled: 0,
 };
 
 const TOAST_AUTO_DISMISS_MS = 4500;
@@ -119,8 +123,9 @@ function parseFilterFromQuery(raw: string | null): Filter {
     case "completed":
       return "Completed";
     case "disputed":
-    case "cancelled":
       return "Disputed";
+    case "cancelled":
+      return "Cancelled";
     default:
       return "All";
   }
@@ -157,9 +162,10 @@ function mapOrderStatus(status: ApiOrderStatus): OrderStatus {
     case "completed":
       return "Completed";
     case "disputed":
+      return "Disputed";
     case "cancelled":
     default:
-      return "Disputed";
+      return "Cancelled";
   }
 }
 
@@ -524,6 +530,7 @@ function OrderCard({
           {order.status === "Pending Payment" && <Icon name="clock" />}
           {order.status === "Completed" && <Icon name="check" />}
           {order.status === "Disputed" && <Icon name="alert" />}
+          {order.status === "Cancelled" && <Icon name="close" />}
           {getStatusBadgeLabel(order)}
         </span>
       </header>

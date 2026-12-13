@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
@@ -77,7 +78,8 @@ describe('OrdersService', () => {
   let orderFindMany: ReturnType<typeof vi.fn>;
   let orderCount: ReturnType<typeof vi.fn>;
   let orderFindUnique: ReturnType<typeof vi.fn>;
-  let orderUpdate: ReturnType<typeof vi.fn>;
+  let orderFindUniqueOrThrow: ReturnType<typeof vi.fn>;
+  let orderUpdateMany: ReturnType<typeof vi.fn>;
   let escrowUpdate: ReturnType<typeof vi.fn>;
   let transactionMock: ReturnType<typeof vi.fn>;
 
@@ -85,11 +87,15 @@ describe('OrdersService', () => {
     orderFindMany = vi.fn();
     orderCount = vi.fn();
     orderFindUnique = vi.fn();
-    orderUpdate = vi.fn();
+    orderFindUniqueOrThrow = vi.fn();
+    orderUpdateMany = vi.fn();
     escrowUpdate = vi.fn();
     transactionMock = vi.fn(async (callback: (tx: any) => Promise<any>) =>
       callback({
-        order: { update: orderUpdate },
+        order: {
+          updateMany: orderUpdateMany,
+          findUniqueOrThrow: orderFindUniqueOrThrow,
+        },
         escrowTransaction: { update: escrowUpdate },
       }),
     );
@@ -99,7 +105,8 @@ describe('OrdersService', () => {
         findMany: orderFindMany,
         count: orderCount,
         findUnique: orderFindUnique,
-        update: orderUpdate,
+        findUniqueOrThrow: orderFindUniqueOrThrow,
+        updateMany: orderUpdateMany,
       },
       escrowTransaction: {
         update: escrowUpdate,
@@ -222,7 +229,8 @@ describe('OrdersService', () => {
           trackingNumber: null,
         });
         orderFindUnique.mockResolvedValue(order);
-        orderUpdate.mockResolvedValue(
+        orderUpdateMany.mockResolvedValue({ count: 1 });
+        orderFindUniqueOrThrow.mockResolvedValue(
           makeOrder({
             status: OrderStatus.shipped,
             shippingCarrier: 'SiCepat',
@@ -235,20 +243,35 @@ describe('OrdersService', () => {
           trackingNumber: '  SC123456  ',
         });
 
-        expect(orderUpdate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: { id: order.id },
-            data: {
-              status: OrderStatus.shipped,
-              shippingCarrier: 'SiCepat',
-              trackingNumber: 'SC123456',
-            },
-          }),
-        );
+        expect(transactionMock).toHaveBeenCalled();
+        expect(orderUpdateMany).toHaveBeenCalledWith({
+          where: {
+            id: order.id,
+            status: { in: [OrderStatus.paid, OrderStatus.processing] },
+          },
+          data: {
+            status: OrderStatus.shipped,
+            shippingCarrier: 'SiCepat',
+            trackingNumber: 'SC123456',
+          },
+        });
         expect(result.status).toBe(OrderStatus.shipped);
         expect(result.shippingCarrier).toBe('SiCepat');
         expect(result.trackingNumber).toBe('SC123456');
       }
+    });
+
+    it('throws ConflictException if order status changed concurrently before shipping', async () => {
+      orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.paid }));
+      orderUpdateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.shipOrder('merchant-1', 'SOC-2026-9081', {
+          shippingCarrier: 'JNE',
+          trackingNumber: 'JNE001',
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(orderFindUniqueOrThrow).not.toHaveBeenCalled();
     });
 
     it('throws ForbiddenException if merchant does not own the shop', async () => {
@@ -260,7 +283,7 @@ describe('OrdersService', () => {
           trackingNumber: 'JNE001',
         }),
       ).rejects.toThrow(ForbiddenException);
-      expect(orderUpdate).not.toHaveBeenCalled();
+      expect(orderUpdateMany).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -279,7 +302,7 @@ describe('OrdersService', () => {
           trackingNumber: 'JNE001',
         }),
       ).rejects.toThrow(BadRequestException);
-      expect(orderUpdate).not.toHaveBeenCalled();
+      expect(orderUpdateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -288,25 +311,35 @@ describe('OrdersService', () => {
       'transitions %s order to completed and releases escrow to seller',
       async (status) => {
         const order = makeOrder({ status });
+        const releasedAt = new Date('2026-10-26T10:00:00.000Z');
         orderFindUnique.mockResolvedValue(order);
-        orderUpdate.mockResolvedValue(
-          makeOrder({ status: OrderStatus.completed }),
-        );
+        orderUpdateMany.mockResolvedValue({ count: 1 });
         escrowUpdate.mockResolvedValue({
           ...order.escrowTransaction,
           paymentStatus: PaymentStatus.released_to_seller,
-          releasedAt: new Date('2026-10-26T10:00:00.000Z'),
+          releasedAt,
         });
+        orderFindUniqueOrThrow.mockResolvedValue(
+          makeOrder({
+            status: OrderStatus.completed,
+            escrowTransaction: {
+              ...order.escrowTransaction,
+              paymentStatus: PaymentStatus.released_to_seller,
+              releasedAt,
+            },
+          }),
+        );
 
         const result = await service.confirmDelivery('buyer-1', order.id);
 
         expect(transactionMock).toHaveBeenCalled();
-        expect(orderUpdate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: { id: order.id },
-            data: { status: OrderStatus.completed },
-          }),
-        );
+        expect(orderUpdateMany).toHaveBeenCalledWith({
+          where: {
+            id: order.id,
+            status: { in: [OrderStatus.shipped, OrderStatus.delivered] },
+          },
+          data: { status: OrderStatus.completed },
+        });
         expect(escrowUpdate).toHaveBeenCalledWith({
           where: { orderId: order.id },
           data: {
@@ -318,6 +351,16 @@ describe('OrdersService', () => {
         expect(result.escrowStatus).toBe(PaymentStatus.released_to_seller);
       },
     );
+
+    it('throws ConflictException and does not release escrow if order status changed concurrently', async () => {
+      orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.shipped }));
+      orderUpdateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.confirmDelivery('buyer-1', 'SOC-2026-9081'),
+      ).rejects.toThrow(ConflictException);
+      expect(escrowUpdate).not.toHaveBeenCalled();
+    });
 
     it('throws ForbiddenException when non-buyer attempts delivery confirmation', async () => {
       orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.shipped }));
@@ -359,27 +402,44 @@ describe('OrdersService', () => {
       async (status) => {
         const order = makeOrder({ status });
         orderFindUnique.mockResolvedValue(order);
-        orderUpdate.mockResolvedValue(
-          makeOrder({ status: OrderStatus.disputed }),
-        );
+        orderUpdateMany.mockResolvedValue({ count: 1 });
         escrowUpdate.mockResolvedValue({
           ...order.escrowTransaction,
           paymentStatus: PaymentStatus.in_escrow,
           payoutReleaseDue: null,
           releasedAt: null,
         });
+        orderFindUniqueOrThrow.mockResolvedValue(
+          makeOrder({
+            status: OrderStatus.disputed,
+            escrowTransaction: {
+              ...order.escrowTransaction,
+              paymentStatus: PaymentStatus.in_escrow,
+              payoutReleaseDue: null,
+              releasedAt: null,
+            },
+          }),
+        );
 
         const result = await service.disputeOrder('buyer-1', order.id, {
           reason: '  Item arrived damaged and missing accessories.  ',
         });
 
         expect(transactionMock).toHaveBeenCalled();
-        expect(orderUpdate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: { id: order.id },
-            data: { status: OrderStatus.disputed },
-          }),
-        );
+        expect(orderUpdateMany).toHaveBeenCalledWith({
+          where: {
+            id: order.id,
+            status: {
+              in: [
+                OrderStatus.paid,
+                OrderStatus.processing,
+                OrderStatus.shipped,
+                OrderStatus.delivered,
+              ],
+            },
+          },
+          data: { status: OrderStatus.disputed },
+        });
         expect(escrowUpdate).toHaveBeenCalledWith({
           where: { orderId: order.id },
           data: {
@@ -396,6 +456,18 @@ describe('OrdersService', () => {
         );
       },
     );
+
+    it('throws ConflictException and does not reset escrow if order status changed concurrently', async () => {
+      orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.shipped }));
+      orderUpdateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.disputeOrder('buyer-1', 'SOC-2026-9081', {
+          reason: 'Valid reason longer than 10 characters.',
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(escrowUpdate).not.toHaveBeenCalled();
+    });
 
     it('throws ForbiddenException when non-buyer raises a dispute', async () => {
       orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.shipped }));
