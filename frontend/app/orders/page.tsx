@@ -21,7 +21,8 @@ type OrderStatus =
   | "In Escrow / Processing"
   | "Shipped"
   | "Completed"
-  | "Disputed";
+  | "Disputed"
+  | "Cancelled";
 
 type TrackingEvent = {
   label: string;
@@ -120,6 +121,7 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: "Shipped", label: "Shipped" },
   { value: "Completed", label: "Completed" },
   { value: "Disputed", label: "Disputed" },
+  { value: "Cancelled", label: "Cancelled" },
 ];
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
@@ -128,6 +130,7 @@ const STATUS_LABELS: Record<OrderStatus, string> = {
   Shipped: "Shipped (Escrow Secured)",
   Completed: "Completed",
   Disputed: "Dispute in Review",
+  Cancelled: "Cancelled / Refunded",
 };
 
 function mapOrderStatus(status: ApiOrderStatus): OrderStatus {
@@ -143,9 +146,10 @@ function mapOrderStatus(status: ApiOrderStatus): OrderStatus {
     case "completed":
       return "Completed";
     case "disputed":
+      return "Disputed";
     case "cancelled":
     default:
-      return "Disputed";
+      return "Cancelled";
   }
 }
 
@@ -350,6 +354,7 @@ function OrderCard({
           {order.status === "Pending Payment" && <Icon name="clock" />}
           {order.status === "Completed" && <Icon name="check" />}
           {order.status === "Disputed" && <Icon name="alert" />}
+          {order.status === "Cancelled" && <Icon name="close" />}
           {STATUS_LABELS[order.status]}
         </span>
       </header>
@@ -396,6 +401,27 @@ function OrderCard({
             <p className="banner-title">Dispute sedang ditinjau</p>
             <p className="banner-note">
               Dana tetap aman di escrow hingga tim SocMark menyelesaikan laporan Anda.
+            </p>
+          </div>
+        </div>
+      ) : order.status === "Cancelled" ? (
+        <div className="escrow-order-banner cancelled-banner">
+          <Icon name="close" />
+          <div>
+            <p className="banner-title">
+              {order.escrowStatus === "refunded" ? (
+                <>
+                  Pesanan dibatalkan — dana sebesar{" "}
+                  <strong>{formatPrice(order.total)}</strong> telah dikembalikan.
+                </>
+              ) : (
+                "Pesanan dibatalkan"
+              )}
+            </p>
+            <p className="banner-note">
+              {order.escrowStatus === "refunded"
+                ? "Dana escrow telah di-refund ke metode pembayaran Anda."
+                : "Pesanan ini telah dibatalkan dan tidak lagi diproses."}
             </p>
           </div>
         </div>

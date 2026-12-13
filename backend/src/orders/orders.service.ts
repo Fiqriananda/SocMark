@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -339,14 +340,29 @@ export class OrdersService {
       );
     }
 
-    const updated = await this.prisma.order.update({
-      where: { id: order.id },
-      data: {
-        status: OrderStatus.shipped,
-        shippingCarrier,
-        trackingNumber,
-      },
-      include: orderIncludes,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.order.updateMany({
+        where: {
+          id: order.id,
+          status: { in: [...SHIPPABLE_STATUSES] },
+        },
+        data: {
+          status: OrderStatus.shipped,
+          shippingCarrier,
+          trackingNumber,
+        },
+      });
+
+      if (result.count === 0) {
+        throw new ConflictException(
+          'Order status has changed and can no longer be shipped',
+        );
+      }
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderIncludes,
+      });
     });
 
     return serializeOrder(updated);
@@ -370,15 +386,22 @@ export class OrdersService {
 
     const releasedAt = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
-      const updatedOrder = await tx.order.update({
-        where: { id: order.id },
+      const result = await tx.order.updateMany({
+        where: {
+          id: order.id,
+          status: { in: [...CONFIRMABLE_STATUSES] },
+        },
         data: { status: OrderStatus.completed },
-        include: orderIncludes,
       });
 
-      let updatedEscrow = updatedOrder.escrowTransaction;
+      if (result.count === 0) {
+        throw new ConflictException(
+          'Order status has changed and delivery can no longer be confirmed',
+        );
+      }
+
       if (order.escrowTransaction) {
-        updatedEscrow = await tx.escrowTransaction.update({
+        await tx.escrowTransaction.update({
           where: { orderId: order.id },
           data: {
             paymentStatus: PaymentStatus.released_to_seller,
@@ -387,7 +410,10 @@ export class OrdersService {
         });
       }
 
-      return { ...updatedOrder, escrowTransaction: updatedEscrow };
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderIncludes,
+      });
     });
 
     return serializeOrder(updated);
@@ -413,15 +439,22 @@ export class OrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const updatedOrder = await tx.order.update({
-        where: { id: order.id },
+      const result = await tx.order.updateMany({
+        where: {
+          id: order.id,
+          status: { in: [...DISPUTABLE_STATUSES] },
+        },
         data: { status: OrderStatus.disputed },
-        include: orderIncludes,
       });
 
-      let updatedEscrow = updatedOrder.escrowTransaction;
+      if (result.count === 0) {
+        throw new ConflictException(
+          'Order status has changed and can no longer be disputed',
+        );
+      }
+
       if (order.escrowTransaction) {
-        updatedEscrow = await tx.escrowTransaction.update({
+        await tx.escrowTransaction.update({
           where: { orderId: order.id },
           data: {
             paymentStatus: PaymentStatus.in_escrow,
@@ -431,7 +464,10 @@ export class OrdersService {
         });
       }
 
-      return { ...updatedOrder, escrowTransaction: updatedEscrow };
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderIncludes,
+      });
     });
 
     return {

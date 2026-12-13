@@ -131,6 +131,10 @@ export class OrdersController {
     status: 404,
     description: 'Order not found.',
   })
+  @ApiResponse({
+    status: 409,
+    description: 'Conflict: Order status changed concurrently.',
+  })
   shipOrder(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
@@ -173,6 +177,10 @@ export class OrdersController {
     status: 404,
     description: 'Order not found.',
   })
+  @ApiResponse({
+    status: 409,
+    description: 'Conflict: Order status changed concurrently.',
+  })
   confirmDelivery(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
@@ -213,6 +221,10 @@ export class OrdersController {
   @ApiResponse({
     status: 404,
     description: 'Order not found.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Conflict: Order status changed concurrently.',
   })
   disputeOrder(
     @CurrentUser() user: AuthenticatedUser,

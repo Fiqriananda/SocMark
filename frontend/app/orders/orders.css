@@ -221,6 +221,11 @@
   color: #b54732;
 }
 
+.status-cancelled {
+  background: #f1f5f9;
+  color: #475569;
+}
+
 .order-shop-tag {
   display: flex;
   align-items: center;
@@ -372,6 +377,17 @@
 
 .dispute-banner .banner-title {
   color: #884435;
+}
+
+.cancelled-banner {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+}
+
+.cancelled-banner .banner-title,
+.cancelled-banner .banner-title strong {
+  color: #334155;
 }
 
 .tracking-timeline-box {
