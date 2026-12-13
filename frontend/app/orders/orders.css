@@ -221,6 +221,11 @@
   color: #b54732;
 }
 
+.status-cancelled {
+  background: #f1f5f9;
+  color: #475569;
+}
+
 .order-shop-tag {
   display: flex;
   align-items: center;
@@ -253,16 +258,27 @@
   padding: 14px 0 18px;
 }
 
+.order-item + .order-item {
+  border-top: 1px solid #edf0f4;
+}
+
 .order-thumb {
   display: grid;
   width: 68px;
   height: 68px;
   flex: 0 0 auto;
+  overflow: hidden;
   place-items: center;
   border: 1px solid #e7eaf1;
   border-radius: 10px;
   background: linear-gradient(145deg, #f1f3f8, #e7ebf4);
   color: #70809b;
+}
+
+.order-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .order-thumb svg {
@@ -372,6 +388,17 @@
 
 .dispute-banner .banner-title {
   color: #884435;
+}
+
+.cancelled-banner {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+}
+
+.cancelled-banner .banner-title,
+.cancelled-banner .banner-title strong {
+  color: #334155;
 }
 
 .tracking-timeline-box {
@@ -659,8 +686,12 @@
   font-size: 12px;
 }
 
-.orders-empty-state button {
+.orders-empty-state button,
+.orders-empty-state a.btn-primary {
   margin-top: 15px;
+}
+
+.orders-empty-state button {
   padding: 8px 13px;
   border: 0;
   border-radius: 7px;
@@ -786,9 +817,8 @@
   font-weight: 700;
 }
 
+.dispute-modal input,
 .dispute-modal textarea {
-  min-height: 112px;
-  resize: vertical;
   padding: 11px;
   border: 1px solid #dce2eb;
   border-radius: 8px;
@@ -798,10 +828,21 @@
   line-height: 1.5;
 }
 
+.dispute-modal input {
+  margin-bottom: 12px;
+}
+
+.dispute-modal textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+
+.dispute-modal input::placeholder,
 .dispute-modal textarea::placeholder {
   color: #9aa4b2;
 }
 
+.dispute-modal input:focus-visible,
 .dispute-modal textarea:focus-visible {
   border-color: #5274b4;
   outline: 3px solid rgb(82 116 180 / 15%);
@@ -830,6 +871,13 @@
   box-shadow: 0 8px 28px rgb(20 45 32 / 12%);
   font-size: 12px;
   line-height: 1.45;
+}
+
+.orders-toast-error {
+  border-color: #f4dcd6;
+  background: #fff7f5;
+  color: #9e3f2d;
+  box-shadow: 0 8px 28px rgb(90 25 18 / 12%);
 }
 
 .orders-toast > svg {
