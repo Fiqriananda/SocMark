@@ -65,6 +65,7 @@ async function bootstrap() {
     .addTag('Shoppable Content & Posts', 'Endpoints for shoppable video reels, feed discovery, interactive product tags, and likes')
     .addTag('Products', 'Public product catalog discovery and merchant product CRUD')
     .addTag('Multi-Merchant Shopping Cart', 'Zero-click cart additions with creator attribution tracking')
+    .addTag('Orders & Escrow Lifecycle', 'Endpoints for buyer/merchant order tracking, courier shipment updates, delivery confirmation, and dispute management')
     .addTag('Checkout', 'Multi-shop checkout and escrow payment initiation')
     .addTag('Orders', 'Order lifecycle, courier tracking, and buyer/seller order views')
     .addTag('Chat', 'Direct messaging and price offer negotiation between buyers and sellers')
