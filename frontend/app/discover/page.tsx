@@ -1,126 +1,28 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import Footer from "../components/Footer";
+import {
+  NoticeBar,
+  ProductPins,
+  ProductQuickView,
+  type Notice,
+} from "../components/FeedShared";
+import { useAuth } from "../context/AuthContext";
+import {
+  authorInitial,
+  authorName,
+  errorMessage,
+  extractHashtags,
+  fetchFeed,
+  isAuthError,
+  postImage,
+  toggleLike,
+  type FeedAuthor,
+  type FeedPost,
+} from "../lib/feedApi";
 
-interface Reaction {
-  likes: number;
-  dislikes: number;
-}
-
-interface PostItem {
-  id: number;
-  title: string;
-  body: string;
-  tags: string[];
-  reactions: Reaction;
-  views: number;
-  userId: number;
-}
-
-const FALLBACK_POSTS: PostItem[] = [
-  {
-    id: 1,
-    title: "His mother had always taught him",
-    body: "His mother had always taught him not to ever think of himself as better than others. He'd tried to live by this motto. He never looked down on those who were less fortunate or who had less money than him. But the stupidity of the group of people he was talking to made him change his mind.",
-    tags: ["history", "american", "crime"],
-    reactions: { likes: 192, dislikes: 25 },
-    views: 305,
-    userId: 121,
-  },
-  {
-    id: 2,
-    title: "He was an expert but not in a discipline",
-    body: "He was an expert but not in a discipline that anyone could honor. He couldn't write code or synthesize compounds. Instead, his brilliance was knowing precisely when someone was lying about why they showed up at midnight.",
-    tags: ["crime", "mystery", "fiction"],
-    reactions: { likes: 340, dislikes: 12 },
-    views: 890,
-    userId: 45,
-  },
-  {
-    id: 3,
-    title: "The light at the end of the tunnel",
-    body: "The light at the end of the tunnel was not daylight; it was an oncoming train of opportunities. Or at least, that is what the motivational poster had promised right before everything went pitch black.",
-    tags: ["philosophy", "humor", "classic"],
-    reactions: { likes: 215, dislikes: 9 },
-    views: 620,
-    userId: 18,
-  },
-  {
-    id: 4,
-    title: "Traveling across the northern ridges",
-    body: "The salt air carried whisperings of winter storms approaching the cliffside. Packed with nothing but three film rolls and a battered leather journal, he documented every lighthousekeeper's forgotten story along the Pacific coast.",
-    tags: ["travel", "memoir", "history"],
-    reactions: { likes: 450, dislikes: 18 },
-    views: 1240,
-    userId: 94,
-  },
-  {
-    id: 5,
-    title: "Architecture of quiet digital spaces",
-    body: "We designed interfaces for speed, but what people truly craved was solace. A minimalist grid, gentle typographic pacing, and zero dark patterns can transform software from a chore into a quiet sanctuary.",
-    tags: ["design", "technology", "philosophy"],
-    reactions: { likes: 512, dislikes: 7 },
-    views: 1450,
-    userId: 33,
-  },
-  {
-    id: 6,
-    title: "One cup of pour-over at 6 AM",
-    body: "Steam curled into the cold kitchen air. The grind size wasn't quite right, slightly coarse for a V60, yet the first sip tasted exactly like an autumn morning should: nutty, grounding, and full of quiet ambition.",
-    tags: ["lifestyle", "american", "memoir"],
-    reactions: { likes: 188, dislikes: 4 },
-    views: 430,
-    userId: 87,
-  },
-];
-
-const FEED_PRODUCTS = [
-  {
-    id: 1,
-    title: "Wildflower Masterclass & Presets",
-    creator: "Johnathan Clein",
-    price: "$24.00",
-    image: "/images/post-1.jpg",
-    link: "/profile#post-card-1",
-    category: "Presets",
-  },
-  {
-    id: 2,
-    title: "Streetwear Essential Hoodie",
-    creator: "Urban Vibe Studio",
-    price: "$45.00",
-    image: "/images/post-2.jpg",
-    link: "/profile#post-card-2",
-    category: "Apparel",
-  },
-  {
-    id: 3,
-    title: "Urban Vibe Lookbook & LUTs",
-    creator: "Johnathan Clein",
-    price: "$19.00",
-    image: "/images/post-3.jpg",
-    link: "/profile#post-card-3",
-    category: "Color Grade",
-  },
-  {
-    id: 4,
-    title: "Rooftop Golden Hour Session",
-    creator: "Sunset Archive",
-    price: "$35.00",
-    image: "/images/post-4.jpg",
-    link: "/profile#post-card-4",
-    category: "Asset Bundle",
-  },
-];
-
-const LOOKBOOK_COVERS = [
-  "/images/post-2.jpg",
-  "/images/post-3.jpg",
-  "/images/post-4.jpg",
-  "/images/post-1.jpg",
-  "/images/cover.jpg",
-];
+const DISCOVER_PAGE_SIZE = 30;
 
 const AVATAR_COLORS = [
   "#111827",
@@ -133,52 +35,174 @@ const AVATAR_COLORS = [
   "#be123c",
 ];
 
+/** A live feed post plus the story-style fields Discover renders. */
+interface DiscoverPost extends FeedPost {
+  title: string;
+  body: string;
+  tags: string[];
+}
+
+function toDiscoverPost(post: FeedPost): DiscoverPost {
+  const caption = (post.caption ?? "").trim();
+  const firstSentence = caption.split(/(?<=[.!?])\s|\n/)[0] ?? "";
+  const title =
+    firstSentence.length > 80
+      ? `${firstSentence.slice(0, 77).trimEnd()}…`
+      : firstSentence;
+  return {
+    ...post,
+    title: title || `Postingan @${post.author.username}`,
+    body: caption,
+    tags: extractHashtags(post.caption),
+  };
+}
+
+function colorFor(key: string) {
+  let hash = 0;
+  for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+}
+
+function AuthorBadge({ author, size }: { author: FeedAuthor; size: number }) {
+  const shared = {
+    width: `${size}px`,
+    height: `${size}px`,
+    borderRadius: "50%",
+    flexShrink: 0,
+  } as const;
+
+  if (author.avatarUrl) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return (
+      <img
+        src={author.avatarUrl}
+        alt={authorName(author)}
+        style={{ ...shared, objectFit: "cover" }}
+      />
+    );
+  }
+  return (
+    <div
+      className="author-avatar-badge"
+      style={{
+        ...shared,
+        backgroundColor: colorFor(author.userId),
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        color: "#fff",
+        fontSize: size > 30 ? "14px" : "12px",
+        fontWeight: "bold",
+      }}
+    >
+      {authorInitial(author)}
+    </div>
+  );
+}
+
 export default function DiscoverPage() {
-  const [posts, setPosts] = useState<PostItem[]>([]);
-  const [total, setTotal] = useState<number>(0);
+  const { status } = useAuth();
+  const [posts, setPosts] = useState<DiscoverPost[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTag, setActiveTag] = useState("all");
   const [sortBy, setSortBy] = useState("likes-desc");
-  const [selectedPost, setSelectedPost] = useState<PostItem | null>(null);
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const [activeProductId, setActiveProductId] = useState<string | null>(null);
 
   // User actions
-  const [userLikes, setUserLikes] = useState<Set<number>>(new Set());
-  const [userDislikes, setUserDislikes] = useState<Set<number>>(new Set());
-  const [userBookmarks, setUserBookmarks] = useState<Set<number>>(new Set());
-  const [toasts, setToasts] = useState<{ id: number; message: string; type: "info" | "success" }[]>([]);
+  const [likingIds, setLikingIds] = useState<Set<string>>(new Set());
+  const [userBookmarks, setUserBookmarks] = useState<Set<string>>(new Set());
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [toasts, setToasts] = useState<
+    { id: number; message: string; type: "info" | "success" }[]
+  >([]);
+  const toastSeq = useRef(0);
+
+  const selectedPost = posts.find((post) => post.id === selectedPostId) ?? null;
 
   const showToast = (message: string, type: "info" | "success" = "info") => {
-    const id = Date.now() + Math.random();
+    toastSeq.current += 1;
+    const id = toastSeq.current;
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3200);
   };
 
-  const fetchPosts = async () => {
+  // Load the first page from the live feed (re-runs when the auth state settles or on retry).
+  useEffect(() => {
+    if (status === "loading") return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const page = await fetchFeed({
+          feedType: "for_you",
+          limit: DISCOVER_PAGE_SIZE,
+        });
+        if (cancelled) return;
+        setPosts(page.data.map(toDiscoverPost));
+        setNextCursor(page.nextCursor);
+        setHasMore(page.hasMore);
+        setError("");
+      } catch (caught) {
+        if (cancelled) return;
+        setPosts([]);
+        setNextCursor(null);
+        setHasMore(false);
+        setError(
+          errorMessage(
+            caught,
+            "Gagal memuat cerita. Periksa koneksi lalu coba lagi.",
+          ),
+        );
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [status, reloadKey]);
+
+  const retryLoad = () => {
     setLoading(true);
-    setError(false);
-    try {
-      const res = await fetch("https://dummyjson.com/posts?limit=30");
-      if (!res.ok) throw new Error("Network error");
-      const data = await res.json();
-      setPosts(data.posts || []);
-      setTotal(data.total || (data.posts || []).length);
-    } catch {
-      // Fallback
-      setPosts(FALLBACK_POSTS);
-      setTotal(FALLBACK_POSTS.length);
-      setError(false);
-    } finally {
-      setLoading(false);
-    }
+    setError("");
+    setReloadKey((key) => key + 1);
   };
 
-  useEffect(() => {
-    fetchPosts();
-  }, []);
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetchFeed({
+        feedType: "for_you",
+        cursor: nextCursor,
+        limit: DISCOVER_PAGE_SIZE,
+      });
+      setPosts((previous) => {
+        const seen = new Set(previous.map((post) => post.id));
+        return [
+          ...previous,
+          ...page.data.filter((post) => !seen.has(post.id)).map(toDiscoverPost),
+        ];
+      });
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch (caught) {
+      setNotice({
+        message: errorMessage(caught, "Gagal memuat cerita lainnya."),
+        needsLogin: false,
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -187,30 +211,27 @@ export default function DiscoverPage() {
   }, [posts]);
 
   const filteredPosts = useMemo(() => {
+    const query = searchQuery.toLowerCase();
     let result = posts.filter((post) => {
       const matchesTag = activeTag === "all" || post.tags.includes(activeTag);
       const matchesSearch =
-        searchQuery === "" ||
-        post.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        post.body.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        post.tags.some((t) => t.toLowerCase().includes(searchQuery.toLowerCase()));
+        query === "" ||
+        post.title.toLowerCase().includes(query) ||
+        post.body.toLowerCase().includes(query) ||
+        post.author.username.toLowerCase().includes(query) ||
+        post.tags.some((t) => t.toLowerCase().includes(query));
       return matchesTag && matchesSearch;
     });
 
+    // "latest" keeps the backend order (newest first).
     result = [...result].sort((a, b) => {
       switch (sortBy) {
         case "likes-desc":
-          return b.reactions.likes - a.reactions.likes;
-        case "views-desc":
-          return b.views - a.views;
-        case "id-asc":
-          return a.id - b.id;
-        case "id-desc":
-          return b.id - a.id;
+          return b.metrics.likesCount - a.metrics.likesCount;
+        case "comments-desc":
+          return b.metrics.commentsCount - a.metrics.commentsCount;
         case "title-asc":
           return a.title.localeCompare(b.title);
-        case "dislikes-desc":
-          return b.reactions.dislikes - a.reactions.dislikes;
         default:
           return 0;
       }
@@ -219,44 +240,51 @@ export default function DiscoverPage() {
     return result;
   }, [posts, activeTag, searchQuery, sortBy]);
 
-  const handleLike = (e: React.MouseEvent, postId: number) => {
+  const handleLike = async (e: React.MouseEvent, post: DiscoverPost) => {
     e.stopPropagation();
-    setUserLikes((prev) => {
-      const next = new Set(prev);
-      if (next.has(postId)) {
-        next.delete(postId);
-      } else {
-        next.add(postId);
-        setUserDislikes((d) => {
-          const nd = new Set(d);
-          nd.delete(postId);
-          return nd;
-        });
+    if (status !== "authenticated") {
+      setNotice({
+        message: "Masuk untuk menyukai postingan.",
+        needsLogin: true,
+      });
+      return;
+    }
+    if (likingIds.has(post.id)) return;
+    setLikingIds((previous) => new Set(previous).add(post.id));
+    try {
+      const result = await toggleLike(post.id);
+      setPosts((previous) =>
+        previous.map((item) =>
+          item.id === post.id
+            ? {
+                ...item,
+                metrics: { ...item.metrics, likesCount: result.likesCount },
+                userContext: { ...item.userContext, isLiked: result.isLiked },
+              }
+            : item,
+        ),
+      );
+      if (result.isLiked)
         showToast("Post added to your liked stories", "success");
-      }
-      return next;
-    });
-  };
-
-  const handleDislike = (e: React.MouseEvent, postId: number) => {
-    e.stopPropagation();
-    setUserDislikes((prev) => {
-      const next = new Set(prev);
-      if (next.has(postId)) {
-        next.delete(postId);
-      } else {
-        next.add(postId);
-        setUserLikes((l) => {
-          const nl = new Set(l);
-          nl.delete(postId);
-          return nl;
+    } catch (caught) {
+      if (isAuthError(caught)) {
+        setNotice({
+          message: "Sesi Anda berakhir. Masuk lagi untuk menyukai postingan.",
+          needsLogin: true,
         });
+      } else {
+        setNotice({ message: errorMessage(caught), needsLogin: false });
       }
-      return next;
-    });
+    } finally {
+      setLikingIds((previous) => {
+        const next = new Set(previous);
+        next.delete(post.id);
+        return next;
+      });
+    }
   };
 
-  const handleBookmark = (e: React.MouseEvent, postId: number) => {
+  const handleBookmark = (e: React.MouseEvent, postId: string) => {
     e.stopPropagation();
     setUserBookmarks((prev) => {
       const next = new Set(prev);
@@ -269,6 +297,18 @@ export default function DiscoverPage() {
       }
       return next;
     });
+  };
+
+  const openPost = (post: DiscoverPost) => {
+    setSelectedPostId(post.id);
+    setActiveProductId(null);
+    setNotice(null);
+  };
+
+  const closePost = () => {
+    setSelectedPostId(null);
+    setActiveProductId(null);
+    setNotice(null);
   };
 
   const estimateReadTime = (text: string) => {
@@ -284,21 +324,41 @@ export default function DiscoverPage() {
         <section className="discover-hero-section">
           <div className="discover-hero-badge">
             <span className="hero-flame-icon" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="#f97316" stroke="#ea580c" strokeWidth="1.2">
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="#f97316"
+                stroke="#ea580c"
+                strokeWidth="1.2"
+              >
                 <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 3z" />
               </svg>
             </span>
             <span>Curated Collections &amp; Lookbooks</span>
           </div>
-          <h1 className="discover-hero-title">Curated Collections &amp; Style Trends</h1>
+          <h1 className="discover-hero-title">
+            Curated Collections &amp; Style Trends
+          </h1>
           <p className="discover-hero-subtitle">
-            Explore visual trend stories, creative lookbooks, and editorial styling. Shop the exact presets, assets, and apparel linked directly from our creator feed.
+            Explore visual trend stories, creative lookbooks, and editorial
+            styling. Shop the exact presets, assets, and apparel linked directly
+            from our creator feed.
           </p>
 
           {/* Search Box */}
           <div className="discover-search-box">
             <span className="search-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
                 <circle cx="11" cy="11" r="8" />
                 <path d="m21 21-4.3-4.3" />
               </svg>
@@ -320,7 +380,16 @@ export default function DiscoverPage() {
                 onClick={() => setSearchQuery("")}
                 aria-label="Clear search input"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
                   <line x1="18" y1="6" x2="6" y2="18" />
                   <line x1="6" y1="6" x2="18" y2="18" />
                 </svg>
@@ -331,16 +400,18 @@ export default function DiscoverPage() {
           {/* Metrics Ribbon */}
           <div className="discover-metrics-ribbon">
             <div className="metric-pill">
-              <span className="pill-label">Total in Database:</span>
-              <strong className="pill-val">{total || "..."}</strong>
+              <span className="pill-label">Posts Loaded:</span>
+              <strong className="pill-val">{posts.length}</strong>
             </div>
             <div className="metric-pill">
-              <span className="pill-label">Loaded:</span>
+              <span className="pill-label">Matching:</span>
               <strong className="pill-val">{filteredPosts.length}</strong>
             </div>
             <div className="metric-pill">
               <span className="pill-label">Active Filter:</span>
-              <strong className="pill-val">{activeTag === "all" ? "All Topics" : `#${activeTag}`}</strong>
+              <strong className="pill-val">
+                {activeTag === "all" ? "All Topics" : `#${activeTag}`}
+              </strong>
             </div>
           </div>
         </section>
@@ -388,14 +459,21 @@ export default function DiscoverPage() {
                   aria-label="Sort discover posts"
                 >
                   <option value="likes-desc">Most Popular (Likes)</option>
-                  <option value="views-desc">Most Viewed</option>
-                  <option value="id-asc">Post ID (Ascending)</option>
-                  <option value="id-desc">Post ID (Descending)</option>
+                  <option value="comments-desc">Most Commented</option>
+                  <option value="latest">Latest</option>
                   <option value="title-asc">Title (A - Z)</option>
-                  <option value="dislikes-desc">Controversial (Dislikes)</option>
                 </select>
                 <span className="sort-dropdown-chevron" aria-hidden="true">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
                     <polyline points="6 9 12 15 18 9" />
                   </svg>
                 </span>
@@ -405,7 +483,14 @@ export default function DiscoverPage() {
         </section>
 
         {/* Feed Posts Grid */}
-        <section className="discover-feed-wrapper" aria-label="Discovered posts feed">
+        <section
+          className="discover-feed-wrapper"
+          aria-label="Discovered posts feed"
+        >
+          {!selectedPost && notice && (
+            <NoticeBar notice={notice} onClose={() => setNotice(null)} />
+          )}
+
           {loading && (
             <div className="feed-grid-section skeleton-grid">
               {[1, 2, 3, 4].map((i) => (
@@ -422,78 +507,108 @@ export default function DiscoverPage() {
             </div>
           )}
 
+          {!loading && error && (
+            <div className="discover-status-state">
+              <h3>Gagal memuat cerita</h3>
+              <p>{error}</p>
+              <button
+                type="button"
+                className="btn-continue btn-narrow"
+                onClick={retryLoad}
+              >
+                Coba lagi
+              </button>
+            </div>
+          )}
+
           {!loading && !error && filteredPosts.length === 0 && (
             <div className="discover-status-state">
               <div className="status-icon-box">
-                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <svg
+                  width="36"
+                  height="36"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
                   <circle cx="11" cy="11" r="8" />
                   <path d="m21 21-4.3-4.3" />
                   <path d="M8 11h6" />
                 </svg>
               </div>
-              <h3>No matching stories found</h3>
-              <p>Try searching for different keywords or select &quot;All Topics&quot;.</p>
-              <button
-                type="button"
-                className="btn-continue btn-narrow"
-                onClick={() => {
-                  setSearchQuery("");
-                  setActiveTag("all");
-                }}
-              >
-                Reset All Filters
-              </button>
+              {posts.length === 0 ? (
+                <>
+                  <h3>Belum ada cerita</h3>
+                  <p>Postingan dari kreator akan muncul di sini.</p>
+                </>
+              ) : (
+                <>
+                  <h3>No matching stories found</h3>
+                  <p>
+                    Try searching for different keywords or select &quot;All
+                    Topics&quot;.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-continue btn-narrow"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setActiveTag("all");
+                    }}
+                  >
+                    Reset All Filters
+                  </button>
+                </>
+              )}
             </div>
           )}
 
           {!loading && !error && filteredPosts.length > 0 && (
             <div className="feed-grid-section">
               {filteredPosts.map((post) => {
-                const cover = LOOKBOOK_COVERS[Math.abs(post.id % LOOKBOOK_COVERS.length)];
-                const avatarBg = AVATAR_COLORS[Math.abs(post.userId % AVATAR_COLORS.length)];
-                const isLiked = userLikes.has(post.id);
-                const isDisliked = userDislikes.has(post.id);
+                const isLiked = post.userContext.isLiked;
                 const isBookmarked = userBookmarks.has(post.id);
-                const likesCount = post.reactions.likes + (isLiked ? 1 : 0);
-                const dislikesCount = post.reactions.dislikes + (isDisliked ? 1 : 0);
 
                 return (
                   <article
                     className="feed-card post-card-hover"
                     key={post.id}
-                    onClick={() => setSelectedPost(post)}
+                    onClick={() => openPost(post)}
                     style={{ cursor: "pointer" }}
                   >
                     <div className="card-media-wrapper">
-                      <img src={cover} alt={post.title} className="card-image" loading="lazy" />
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={postImage(post)}
+                        alt={post.title}
+                        className="card-image"
+                        loading="lazy"
+                      />
                       <span className="badge-premium">Lookbook</span>
                     </div>
 
                     <div className="card-content">
-                      <div className="card-header-row" style={{ alignItems: "center", gap: "8px" }}>
-                        <div
-                          className="author-avatar-badge"
-                          style={{
-                            backgroundColor: avatarBg,
-                            width: "28px",
-                            height: "28px",
-                            borderRadius: "50%",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            color: "#fff",
-                            fontSize: "12px",
-                            fontWeight: "bold",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {`U${(post.userId % 9) + 1}`}
-                        </div>
+                      <div
+                        className="card-header-row"
+                        style={{ alignItems: "center", gap: "8px" }}
+                      >
+                        <AuthorBadge author={post.author} size={28} />
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <span style={{ fontSize: "13px", fontWeight: "600", color: "#111827", display: "block" }}>
-                            Creator #{post.userId}
+                          <span
+                            style={{
+                              fontSize: "13px",
+                              fontWeight: "600",
+                              color: "#111827",
+                              display: "block",
+                            }}
+                          >
+                            {authorName(post.author)}
                           </span>
                           <span style={{ fontSize: "11px", color: "#6b7280" }}>
+                            @{post.author.username} ·{" "}
                             {estimateReadTime(post.body)}
                           </span>
                         </div>
@@ -519,12 +634,24 @@ export default function DiscoverPage() {
                         </button>
                       </div>
 
-                      <h2 className="card-title" style={{ marginTop: "10px" }}>{post.title}</h2>
-                      <p className="card-excerpt" style={{ lineClamp: 3 }}>
-                        {post.body}
-                      </p>
+                      <h2 className="card-title" style={{ marginTop: "10px" }}>
+                        {post.title}
+                      </h2>
+                      {post.body !== post.title && (
+                        <p className="card-excerpt" style={{ lineClamp: 3 }}>
+                          {post.body}
+                        </p>
+                      )}
 
-                      <div className="card-tags-row" style={{ display: "flex", gap: "6px", flexWrap: "wrap", margin: "10px 0" }}>
+                      <div
+                        className="card-tags-row"
+                        style={{
+                          display: "flex",
+                          gap: "6px",
+                          flexWrap: "wrap",
+                          margin: "10px 0",
+                        }}
+                      >
                         {post.tags.map((t) => (
                           <span
                             key={t}
@@ -545,7 +672,10 @@ export default function DiscoverPage() {
                         <button
                           type="button"
                           className={`card-metric-btn like-btn ${isLiked ? "active" : ""}`}
-                          onClick={(e) => handleLike(e, post.id)}
+                          onClick={(e) => handleLike(e, post)}
+                          disabled={likingIds.has(post.id)}
+                          aria-pressed={isLiked}
+                          aria-label="Like post"
                         >
                           <svg
                             width="16"
@@ -559,36 +689,44 @@ export default function DiscoverPage() {
                           >
                             <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
                           </svg>
-                          <span className="count">{likesCount}</span>
+                          <span className="count">
+                            {post.metrics.likesCount}
+                          </span>
                         </button>
 
-                        <button
-                          type="button"
-                          className={`card-metric-btn dislike-btn ${isDisliked ? "active" : ""}`}
-                          onClick={(e) => handleDislike(e, post.id)}
+                        <span
+                          className="card-metric-btn"
+                          style={{ cursor: "default" }}
+                          aria-label={`${post.metrics.commentsCount} comments`}
                         >
                           <svg
                             width="16"
                             height="16"
                             viewBox="0 0 24 24"
-                            fill={isDisliked ? "currentColor" : "none"}
+                            fill="none"
                             stroke="currentColor"
                             strokeWidth="2"
                             strokeLinecap="round"
                             strokeLinejoin="round"
                           >
-                            <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" />
+                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
                           </svg>
-                          <span className="count">{dislikesCount}</span>
-                        </button>
-
-                        <span style={{ fontSize: "12px", color: "#6b7280", marginLeft: "auto", display: "flex", alignItems: "center", gap: "4px" }}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                          {post.views}
+                          <span className="count">
+                            {post.metrics.commentsCount}
+                          </span>
                         </span>
+
+                        {post.taggedProducts.length > 0 && (
+                          <span
+                            style={{
+                              fontSize: "12px",
+                              color: "#6b7280",
+                              marginLeft: "auto",
+                            }}
+                          >
+                            {post.taggedProducts.length} produk
+                          </span>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -596,44 +734,67 @@ export default function DiscoverPage() {
               })}
             </div>
           )}
+
+          {!loading && !error && hasMore && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                margin: "1.5rem 0",
+              }}
+            >
+              <button
+                type="button"
+                className="btn-continue btn-narrow"
+                onClick={loadMore}
+                disabled={loadingMore}
+              >
+                {loadingMore ? "Loading…" : "Load more stories"}
+              </button>
+            </div>
+          )}
         </section>
       </main>
 
       {/* Story Detail Modal */}
       {selectedPost && (
-        <div className="discover-modal show" role="dialog" aria-modal="true" style={{ display: "flex" }}>
-          <div className="modal-backdrop" onClick={() => setSelectedPost(null)} />
+        <div
+          className="discover-modal show"
+          role="dialog"
+          aria-modal="true"
+          style={{ display: "flex" }}
+        >
+          <div className="modal-backdrop" onClick={closePost} />
           <div className="modal-dialog">
             <div className="modal-header">
               <div className="modal-author-info">
-                <div
-                  className="author-avatar-badge"
-                  style={{
-                    backgroundColor: AVATAR_COLORS[Math.abs(selectedPost.userId % AVATAR_COLORS.length)],
-                    width: "36px",
-                    height: "36px",
-                    borderRadius: "50%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: "#fff",
-                    fontWeight: "bold",
-                  }}
-                >
-                  {`U${(selectedPost.userId % 9) + 1}`}
-                </div>
+                <AuthorBadge author={selectedPost.author} size={36} />
                 <div>
-                  <div className="modal-author-name">Creator #{selectedPost.userId}</div>
-                  <div className="modal-author-meta">Post #{selectedPost.id} • {estimateReadTime(selectedPost.body)}</div>
+                  <div className="modal-author-name">
+                    {authorName(selectedPost.author)}
+                  </div>
+                  <div className="modal-author-meta">
+                    @{selectedPost.author.username} •{" "}
+                    {estimateReadTime(selectedPost.body)}
+                  </div>
                 </div>
               </div>
               <button
                 type="button"
                 className="modal-close-btn"
                 aria-label="Close modal"
-                onClick={() => setSelectedPost(null)}
+                onClick={closePost}
               >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
                   <line x1="18" y1="6" x2="6" y2="18" />
                   <line x1="6" y1="6" x2="18" y2="18" />
                 </svg>
@@ -641,16 +802,37 @@ export default function DiscoverPage() {
             </div>
 
             <div className="modal-body">
-              <div className="modal-lookbook-banner-wrap">
+              {notice && (
+                <NoticeBar notice={notice} onClose={() => setNotice(null)} />
+              )}
+
+              <div
+                className="modal-lookbook-banner-wrap"
+                style={{ position: "relative" }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={LOOKBOOK_COVERS[Math.abs(selectedPost.id % LOOKBOOK_COVERS.length)]}
+                  src={postImage(selectedPost)}
                   alt={selectedPost.title}
                   className="modal-cover-img"
                 />
                 <span className="badge-premium">Curated Trend Lookbook</span>
+                <ProductPins
+                  products={selectedPost.taggedProducts}
+                  activeProductId={activeProductId}
+                  onSelect={setActiveProductId}
+                />
               </div>
 
-              <div className="modal-tags-row" style={{ display: "flex", gap: "6px", flexWrap: "wrap", margin: "14px 0" }}>
+              <div
+                className="modal-tags-row"
+                style={{
+                  display: "flex",
+                  gap: "6px",
+                  flexWrap: "wrap",
+                  margin: "14px 0",
+                }}
+              >
                 {selectedPost.tags.map((t) => (
                   <span
                     key={t}
@@ -668,82 +850,105 @@ export default function DiscoverPage() {
               </div>
 
               <h2 className="modal-title">{selectedPost.title}</h2>
-              <div className="modal-story-subtitle">Curated Style Narrative &amp; Creative Direction</div>
-              <div className="modal-content-text">{selectedPost.body}</div>
+              <div className="modal-story-subtitle">
+                Curated Style Narrative &amp; Creative Direction
+              </div>
+              {selectedPost.body !== selectedPost.title && (
+                <div className="modal-content-text">{selectedPost.body}</div>
+              )}
 
-              {/* Shoppable Items from Feed */}
-              <section className="modal-products-section" aria-label="Shoppable items in this collection">
-                <div className="modal-section-header">
-                  <div className="modal-section-title-wrap">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ea580c" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
-                      <path d="M3 6h18" />
-                      <path d="M16 10a4 4 0 0 1-8 0" />
-                    </svg>
-                    <h3>Shop Featured Items from Feed</h3>
+              {/* Shoppable Items tagged in this post: quick-view + zero-click add-to-cart */}
+              {selectedPost.taggedProducts.length > 0 && (
+                <section
+                  className="modal-products-section"
+                  aria-label="Shoppable items in this collection"
+                >
+                  <div className="modal-section-header">
+                    <div className="modal-section-title-wrap">
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="#ea580c"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
+                        <path d="M3 6h18" />
+                        <path d="M16 10a4 4 0 0 1-8 0" />
+                      </svg>
+                      <h3>Shop Featured Items from Feed</h3>
+                    </div>
+                    <span className="modal-products-hint">
+                      Linked directly to creator posts
+                    </span>
                   </div>
-                  <span className="modal-products-hint">Linked directly to creator posts</span>
-                </div>
-                <div className="modal-products-grid">
-                  {[FEED_PRODUCTS[Math.abs(selectedPost.id % FEED_PRODUCTS.length)], FEED_PRODUCTS[(Math.abs(selectedPost.id % FEED_PRODUCTS.length) + 1) % FEED_PRODUCTS.length]].map((item) => (
-                    <a
-                      href={item.link}
-                      key={item.id}
-                      className="modal-product-card"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "12px",
-                        padding: "10px",
-                        border: "1px solid #e5e7eb",
-                        borderRadius: "10px",
-                        textDecoration: "none",
-                        color: "inherit",
-                        backgroundColor: "#f9fafb",
-                      }}
-                    >
-                      <img
-                        src={item.image}
-                        alt={item.title}
-                        style={{ width: "50px", height: "50px", borderRadius: "8px", objectFit: "cover" }}
-                      />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: "13px", fontWeight: "600", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {item.title}
-                        </div>
-                        <div style={{ fontSize: "11px", color: "#6b7280" }}>{item.creator} • {item.category}</div>
-                      </div>
-                      <span style={{ fontSize: "13px", fontWeight: "700", color: "#059669" }}>{item.price}</span>
-                    </a>
-                  ))}
-                </div>
-              </section>
+                  <ProductQuickView
+                    key={selectedPost.id}
+                    postId={selectedPost.id}
+                    products={selectedPost.taggedProducts}
+                    activeProductId={activeProductId}
+                    onSelect={setActiveProductId}
+                    onRequireLogin={() =>
+                      setNotice({
+                        message: "Masuk untuk menambahkan produk ke keranjang.",
+                        needsLogin: true,
+                      })
+                    }
+                    showHeading={false}
+                  />
+                </section>
+              )}
 
               {/* Metrics Card */}
               <div className="modal-metrics-card">
                 <div className="modal-metric-item">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                  >
                     <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
                   </svg>
-                  <span>{selectedPost.reactions.likes + (userLikes.has(selectedPost.id) ? 1 : 0)}</span>
+                  <span>{selectedPost.metrics.likesCount}</span>
                   <span className="subtext">Likes</span>
                 </div>
                 <div className="modal-metric-divider" />
                 <div className="modal-metric-item">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" />
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                  >
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
                   </svg>
-                  <span>{selectedPost.reactions.dislikes + (userDislikes.has(selectedPost.id) ? 1 : 0)}</span>
-                  <span className="subtext">Dislikes</span>
+                  <span>{selectedPost.metrics.commentsCount}</span>
+                  <span className="subtext">Comments</span>
                 </div>
                 <div className="modal-metric-divider" />
                 <div className="modal-metric-item">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                    <circle cx="12" cy="12" r="3" />
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                  >
+                    <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
+                    <path d="M3 6h18" />
+                    <path d="M16 10a4 4 0 0 1-8 0" />
                   </svg>
-                  <span>{selectedPost.views}</span>
-                  <span className="subtext">Views</span>
+                  <span>{selectedPost.taggedProducts.length}</span>
+                  <span className="subtext">Products</span>
                 </div>
               </div>
             </div>
@@ -757,7 +962,16 @@ export default function DiscoverPage() {
                   showToast("Story link copied to clipboard!", "success");
                 }}
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
                   <circle cx="18" cy="5" r="3" />
                   <circle cx="6" cy="12" r="3" />
                   <circle cx="18" cy="19" r="3" />
@@ -769,7 +983,7 @@ export default function DiscoverPage() {
               <button
                 type="button"
                 className="btn-continue btn-modal-done"
-                onClick={() => setSelectedPost(null)}
+                onClick={closePost}
               >
                 Done Reading
               </button>
@@ -784,11 +998,25 @@ export default function DiscoverPage() {
           <div key={toast.id} className={`toast-item toast-${toast.type} show`}>
             <span className="toast-icon">
               {toast.type === "success" ? (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                >
                   <polyline points="20 6 9 17 4 12" />
                 </svg>
               ) : (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                >
                   <circle cx="12" cy="12" r="10" />
                   <line x1="12" y1="16" x2="12" y2="12" />
                   <line x1="12" y1="8" x2="12.01" y2="8" />
