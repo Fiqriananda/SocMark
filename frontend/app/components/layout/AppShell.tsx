@@ -7,6 +7,7 @@ import GlobalNavbar from "./GlobalNavbar";
 import { SearchPalette } from "./GlobalSearchInput";
 import MobileBottomDock from "./MobileBottomDock";
 import MobileTopBar from "./MobileTopBar";
+import AiAssistantWidget from "../AiAssistantWidget";
 
 function AppShellContent({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -20,6 +21,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
       <div className="gn-shell-content">{children}</div>
       <MobileBottomDock />
       <SearchPalette />
+      <AiAssistantWidget />
     </div>
   );
 }

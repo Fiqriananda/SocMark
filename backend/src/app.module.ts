@@ -10,6 +10,8 @@ import { ProductsModule } from './products/products.module.js';
 import { PostsModule } from './posts/posts.module.js';
 import { CartModule } from './cart/cart.module.js';
 import { OrdersModule } from './orders/orders.module.js';
+import { AiBotModule } from './ai-bot/ai-bot.module.js';
+import { AdminModule } from './admin/admin.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -29,6 +31,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     PostsModule,
     CartModule,
     OrdersModule,
+    AiBotModule,
+    AdminModule,
     MailerModule.forRoot({
       transport: {
         host: process.env.SMTP_HOST,

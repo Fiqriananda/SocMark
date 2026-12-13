@@ -7,10 +7,12 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AuthShowcase from '../components/AuthShowcase';
 import AlertBanner from '../components/AlertBanner';
-import { apiPost, saveToken, ApiError } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { ApiError } from '../lib/api';
 
 export default function LoginPage() {
   const router = useRouter();
+  const { login } = useAuth();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
@@ -37,17 +39,13 @@ export default function LoginPage() {
     setError('');
     setLoading(true);
     try {
-      const data = await apiPost<{ accessToken: string }>('/auth/login', {
-        email: identifier.trim(),
-        password,
-      });
-      saveToken(data.accessToken, rememberMe);
+      await login(identifier.trim(), password);
       router.push('/profile');
     } catch (err) {
       setError(
         err instanceof ApiError && err.status === 401 ?
           'Email/username atau password tidak valid.'
-        : err instanceof ApiError ? err.message
+        : err instanceof Error ? err.message
         : 'Terjadi kesalahan.',
       );
     } finally {
