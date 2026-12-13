@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Footer from "../components/Footer";
-import { apiFetch } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { aiBotSellerAssist, apiFetch } from "../lib/api";
+import "./merchant-product-modal.css";
 
 type SortOrder = "latest" | "price_asc" | "price_desc";
 
@@ -87,11 +89,25 @@ function formatPrice(amount: number | string, currency = "USD") {
 }
 
 export default function ProductsPage() {
+  const { status: authStatus, activeRole } = useAuth();
+  const isMerchant = authStatus === "authenticated" && activeRole === "merchant";
+
   const [products, setProducts] = useState<ApiProduct[]>([]);
   const [meta, setMeta] = useState({ page: 1, limit: 12, total: 0, totalPages: 1 });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newPrice, setNewPrice] = useState("");
+  const [newCategoryId, setNewCategoryId] = useState("");
+  const [newImageUrl, setNewImageUrl] = useState("");
+  const [newDescription, setNewDescription] = useState("");
+  const [newStatus, setNewStatus] = useState<"active" | "draft">("active");
+  const [creating, setCreating] = useState(false);
+  const [draftingAi, setDraftingAi] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [toast, setToast] = useState("");
 
   const [activeCategory, setActiveCategory] = useState("All");
   const [search, setSearch] = useState("");
@@ -255,6 +271,98 @@ export default function ProductsPage() {
 
   const effectiveCategory = categories.includes(activeCategory) ? activeCategory : "All";
 
+  const availableCategories = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const product of products) {
+      if (product.category?.id && product.category?.name) {
+        map.set(product.category.id, product.category.name);
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [products]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  async function handleDraftDescription() {
+    if (!newName.trim() || draftingAi) return;
+    setDraftingAi(true);
+    setFormError("");
+    try {
+      const res = await aiBotSellerAssist({
+        mode: "product_description",
+        productTitle: newName.trim(),
+        prompt: newDescription.trim() || `Create a concise marketplace description for ${newName.trim()}.`,
+      });
+      setNewDescription(res.draft);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to draft description.");
+    } finally {
+      setDraftingAi(false);
+    }
+  }
+
+  async function handleCreateProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (creating) return;
+
+    const trimmedName = newName.trim();
+    const trimmedDescription = newDescription.trim();
+    const parsedPrice = Number(newPrice);
+    if (!trimmedName || !trimmedDescription) {
+      setFormError("Product name and description are required.");
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0.01) {
+      setFormError("Enter a valid price greater than 0.");
+      return;
+    }
+
+    const trimmedImage = newImageUrl.trim();
+    if (trimmedImage && !/^https?:\/\//i.test(trimmedImage)) {
+      setFormError("Image URL must start with http:// or https://.");
+      return;
+    }
+
+    setCreating(true);
+    setFormError("");
+    try {
+      const res = await apiFetch("/api/v1/products", {
+        method: "POST",
+        body: JSON.stringify({
+          name: trimmedName,
+          description: trimmedDescription,
+          basePrice: parsedPrice,
+          status: newStatus,
+          ...(newCategoryId ? { categoryId: Number(newCategoryId) } : {}),
+          ...(trimmedImage ? { images: [trimmedImage] } : {}),
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as { message?: string | string[] } | null;
+      if (!res.ok) {
+        const msg = Array.isArray(body?.message) ? body.message.join(", ") : body?.message;
+        throw new Error(msg || "Failed to create product.");
+      }
+
+      setShowAddModal(false);
+      setNewName("");
+      setNewPrice("");
+      setNewCategoryId("");
+      setNewImageUrl("");
+      setNewDescription("");
+      setNewStatus("active");
+      setToast(`Product "${trimmedName}" published.`);
+      void fetchProducts();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to create product.");
+    } finally {
+      setCreating(false);
+    }
+  }
+
   const visibleProducts = useMemo(() => {
     if (effectiveCategory === "All") return products;
     return products.filter((product) => product.category?.name === effectiveCategory);
@@ -269,11 +377,28 @@ export default function ProductsPage() {
             <h1>Shop all products</h1>
             <p>Discover pieces selected by creators and independent shops.</p>
           </div>
-          <span className="all-products-count" aria-live="polite">
-            {loading
-              ? "Loading..."
-              : `${visibleProducts.length} ${visibleProducts.length === 1 ? "item" : "items"}`}
-          </span>
+          <div className="mpm-header-actions">
+            {isMerchant && (
+              <button
+                type="button"
+                className="mpm-add-btn"
+                onClick={() => {
+                  setFormError("");
+                  setShowAddModal(true);
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                <span>Add Product</span>
+              </button>
+            )}
+            <span className="all-products-count" aria-live="polite">
+              {loading
+                ? "Loading..."
+                : `${visibleProducts.length} ${visibleProducts.length === 1 ? "item" : "items"}`}
+            </span>
+          </div>
         </header>
 
         <div className="all-products-controls">
@@ -513,6 +638,175 @@ export default function ProductsPage() {
         )}
       </main>
       <Footer />
+
+      {showAddModal && (
+        <div
+          className="mpm-backdrop"
+          onMouseDown={(event) => {
+            if (!creating && event.target === event.currentTarget) {
+              setShowAddModal(false);
+            }
+          }}
+        >
+          <section
+            className="mpm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mpm-title"
+          >
+            <header className="mpm-dialog-header">
+              <h2 id="mpm-title">Add New Product</h2>
+              <button
+                type="button"
+                className="mpm-close-btn"
+                aria-label="Close modal"
+                disabled={creating}
+                onClick={() => setShowAddModal(false)}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </header>
+
+            <form className="mpm-form" onSubmit={handleCreateProduct}>
+              {formError && <div className="mpm-error" role="alert">{formError}</div>}
+
+              <div className="mpm-field">
+                <label htmlFor="mpm-name" className="mpm-label">Product Name</label>
+                <input
+                  id="mpm-name"
+                  type="text"
+                  className="mpm-input"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="e.g. Heavyweight Cotton Hoodie"
+                  maxLength={160}
+                  disabled={creating}
+                  required
+                />
+              </div>
+
+              <div className="mpm-field-row">
+                <div className="mpm-field">
+                  <label htmlFor="mpm-price" className="mpm-label">Base Price (USD)</label>
+                  <input
+                    id="mpm-price"
+                    type="number"
+                    className="mpm-input"
+                    value={newPrice}
+                    onChange={(e) => setNewPrice(e.target.value)}
+                    placeholder="49.99"
+                    min="0.01"
+                    step="0.01"
+                    disabled={creating}
+                    required
+                  />
+                </div>
+                <div className="mpm-field">
+                  <label htmlFor="mpm-status" className="mpm-label">Status</label>
+                  <select
+                    id="mpm-status"
+                    className="mpm-select"
+                    value={newStatus}
+                    onChange={(e) => setNewStatus(e.target.value as "active" | "draft")}
+                    disabled={creating}
+                  >
+                    <option value="active">Active (Visible in catalog)</option>
+                    <option value="draft">Draft</option>
+                  </select>
+                </div>
+              </div>
+
+              {availableCategories.length > 0 && (
+                <div className="mpm-field">
+                  <label htmlFor="mpm-category" className="mpm-label">Category (optional)</label>
+                  <select
+                    id="mpm-category"
+                    className="mpm-select"
+                    value={newCategoryId}
+                    onChange={(e) => setNewCategoryId(e.target.value)}
+                    disabled={creating}
+                  >
+                    <option value="">Uncategorized</option>
+                    {availableCategories.map((cat) => (
+                      <option key={cat.id} value={String(cat.id)}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="mpm-field">
+                <label htmlFor="mpm-image" className="mpm-label">Image URL (optional)</label>
+                <input
+                  id="mpm-image"
+                  type="url"
+                  className="mpm-input"
+                  value={newImageUrl}
+                  onChange={(e) => setNewImageUrl(e.target.value)}
+                  placeholder="https://images.unsplash.com/..."
+                  disabled={creating}
+                />
+              </div>
+
+              <div className="mpm-field">
+                <div className="mpm-label-row">
+                  <label htmlFor="mpm-desc" className="mpm-label">Description</label>
+                  <button
+                    type="button"
+                    className="mpm-ai-btn"
+                    disabled={!newName.trim() || draftingAi || creating}
+                    onClick={() => void handleDraftDescription()}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3Z" />
+                    </svg>
+                    <span>{draftingAi ? "Drafting..." : "Draft with AI"}</span>
+                  </button>
+                </div>
+                <textarea
+                  id="mpm-desc"
+                  className="mpm-textarea"
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  placeholder="Describe materials, fit, and highlights..."
+                  disabled={creating}
+                  required
+                />
+              </div>
+
+              <div className="mpm-actions">
+                <button
+                  type="button"
+                  className="mpm-btn-secondary"
+                  disabled={creating}
+                  onClick={() => setShowAddModal(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="mpm-btn-primary"
+                  disabled={creating}
+                >
+                  {creating ? "Publishing..." : "Publish Product"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {toast && (
+        <div className="mpm-toast" role="status">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m5 12 4 4L19 6" />
+          </svg>
+          <span>{toast}</span>
+        </div>
+      )}
     </div>
   );
 }
