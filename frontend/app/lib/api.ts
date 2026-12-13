@@ -1,4 +1,4 @@
-import { authHeaders } from "./session";
+import { authHeaders, STORAGE_KEYS, writeStorage } from "./session";
 
 export const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
 
@@ -61,6 +61,173 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
 export function saveToken(token: string, remember: boolean) {
   const storage = remember ? localStorage : sessionStorage;
   storage.setItem('accessToken', token);
+  writeStorage(STORAGE_KEYS.token, token);
+}
+
+export type ApiOrderStatus =
+  | "pending_payment"
+  | "paid"
+  | "processing"
+  | "shipped"
+  | "delivered"
+  | "completed"
+  | "disputed"
+  | "cancelled";
+
+export type ApiPaymentStatus =
+  | "initiated"
+  | "in_escrow"
+  | "released_to_seller"
+  | "refunded";
+
+export interface ApiTrackingEvent {
+  label: string;
+  time: string;
+}
+
+export interface ApiOrderItem {
+  id: string;
+  productId: string;
+  variantId?: string | null;
+  itemTitle: string;
+  variantTitle?: string | null;
+  unitPrice: number;
+  quantity: number;
+  totalPrice: number;
+  imageUrl?: string | null;
+}
+
+export interface ApiEscrowTransaction {
+  id: string;
+  paymentStatus: ApiPaymentStatus;
+  grossAmount: number;
+  netSellerPayout: number;
+  payoutReleaseDue?: string | null;
+  releasedAt?: string | null;
+  createdAt?: string;
+}
+
+export interface ApiOrder {
+  id: string;
+  orderNumber: string;
+  status: ApiOrderStatus;
+  subtotal: number;
+  shippingFee: number;
+  platformFee: number;
+  taxAmount: number;
+  totalAmount: number;
+  shippingCarrier?: string | null;
+  trackingNumber?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  shop?: {
+    id: string;
+    shopName: string;
+    slug: string;
+    logoUrl?: string | null;
+  } | null;
+  items: ApiOrderItem[];
+  escrowTransaction?: ApiEscrowTransaction | null;
+  escrowStatus?: ApiPaymentStatus | null;
+  tracking?: {
+    currentStep: number;
+    events: ApiTrackingEvent[];
+  };
+  disputeReason?: string;
+}
+
+export interface ListOrdersParams {
+  status?: ApiOrderStatus;
+  page?: number;
+  limit?: number;
+}
+
+export interface ListOrdersResponse {
+  data: ApiOrder[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+async function requestOrderJson<T>(
+  path: string,
+  init: RequestInit = {},
+  fallbackMessage = "Terjadi kesalahan saat memproses pesanan.",
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await apiFetch(path, init);
+  } catch {
+    throw new ApiError("Tidak dapat terhubung ke server. Coba lagi nanti.", 0);
+  }
+
+  const data = (await res.json().catch(() => null)) as
+    | { message?: string | string[] }
+    | null;
+
+  if (!res.ok) {
+    const message = Array.isArray(data?.message)
+      ? data.message.join(", ")
+      : data?.message;
+    throw new ApiError(message || fallbackMessage, res.status);
+  }
+
+  return data as T;
+}
+
+export async function fetchOrders(
+  params: ListOrdersParams = {},
+): Promise<ListOrdersResponse> {
+  const query = new URLSearchParams();
+  if (params.status) query.set("status", params.status);
+  if (typeof params.page === "number") query.set("page", String(params.page));
+  if (typeof params.limit === "number") query.set("limit", String(params.limit));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+
+  return requestOrderJson<ListOrdersResponse>(
+    `/api/v1/orders${suffix}`,
+    { method: "GET" },
+    "Gagal memuat daftar pesanan.",
+  );
+}
+
+export async function confirmOrderDelivery(orderId: string): Promise<ApiOrder> {
+  return requestOrderJson<ApiOrder>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/confirm-delivery`,
+    { method: "POST" },
+    "Gagal mengkonfirmasi pengiriman.",
+  );
+}
+
+export async function submitOrderDispute(
+  orderId: string,
+  reason: string,
+): Promise<ApiOrder> {
+  return requestOrderJson<ApiOrder>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/dispute`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    },
+    "Gagal mengirim dispute.",
+  );
+}
+
+export async function updateOrderShipment(
+  orderId: string,
+  payload: { shippingCarrier: string; trackingNumber: string },
+): Promise<ApiOrder> {
+  return requestOrderJson<ApiOrder>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/ship`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+    "Gagal memperbarui informasi pengiriman.",
+  );
 }
 
 export interface AiGroundedProduct {
