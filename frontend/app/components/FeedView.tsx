@@ -1,257 +1,410 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import Footer from "./Footer";
-import { useCart } from "../context/CartContext";
+import {
+  Avatar,
+  NoticeBar,
+  ProductPins,
+  ProductQuickView,
+  type Notice,
+} from "./FeedShared";
+import { useAuth } from "../context/AuthContext";
+import {
+  authorName,
+  createComment,
+  deleteComment,
+  errorMessage,
+  fetchComments,
+  fetchFeed,
+  formatTimeAgo,
+  isAuthError,
+  postImage,
+  toggleLike,
+  type CommentItem,
+  type FeedPost,
+  type FeedType,
+} from "../lib/feedApi";
 
-interface UserProfile {
-  name: string;
-  handle: string;
-  avatar: string;
-}
+const FEED_PAGE_SIZE = 12;
+const SAVED_STORAGE_KEY = "socmark_saved";
 
-const USERS: UserProfile[] = [
-  { name: "Rina Maharani", handle: "@rina_m", avatar: "https://i.pravatar.cc/40?img=1" },
-  { name: "Bagas Pratama", handle: "@bagas.prtm", avatar: "https://i.pravatar.cc/40?img=3" },
-  { name: "Siti Nurhaliza", handle: "@siti_nur", avatar: "https://i.pravatar.cc/40?img=5" },
-  { name: "Dika Ramadhan", handle: "@dika.r", avatar: "https://i.pravatar.cc/40?img=7" },
-  { name: "Lina Wati", handle: "@linawati", avatar: "https://i.pravatar.cc/40?img=9" },
-  { name: "Andi Setiawan", handle: "@andi_s", avatar: "https://i.pravatar.cc/40?img=11" },
-  { name: "Mega Puspita", handle: "@megaaa", avatar: "https://i.pravatar.cc/40?img=13" },
-  { name: "Yoga Pratama", handle: "@yogap", avatar: "https://i.pravatar.cc/40?img=15" },
+const FEED_TABS: { id: FeedType; label: string }[] = [
+  { id: "for_you", label: "Untuk Kamu" },
+  { id: "following", label: "Mengikuti" },
 ];
 
-const SEED_COMMENTS = [
-  { name: "Rina Maharani", avatar: "https://i.pravatar.cc/40?img=1", texts: ["Wah bagus banget! 😍", "Boleh minta info lebih?", "Keren sih ini", "Udah lama nyari yang kayak gini!"] },
-  { name: "Bagas Pratama", avatar: "https://i.pravatar.cc/40?img=3", texts: ["Masih ada stok nggak?", "Harga terjangkau banget 👍", "Mantaap!"] },
-  { name: "Siti Nurhaliza", avatar: "https://i.pravatar.cc/40?img=5", texts: ["Bisa dikirim ke luar kota?", "Materialnya gimana kak?", "Suka banget estetiknya ✨"] },
-  { name: "Dika Ramadhan", avatar: "https://i.pravatar.cc/40?img=7", texts: ["Sudah order belum?", "Recommended banget!", "Kalau mau order chat dulu ya"] },
-  { name: "Mega Puspita", avatar: "https://i.pravatar.cc/40?img=13", texts: ["Auto kepengen 😭", "Kualitasnya bagus nggak ya?", "Posting lagi dong kak!"] },
-];
-
-const SEED_AGOS = ["2 mnt lalu", "5 mnt lalu", "14 mnt lalu", "1 jam lalu", "3 jam lalu", "8 jam lalu"];
-
-function formatCategory(cat: string) {
-  return cat.replace(/-/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+/** Remove a comment (or a reply) from a loaded thread list. */
+function withoutComment(list: CommentItem[], commentId: string): CommentItem[] {
+  return list
+    .filter((comment) => comment.id !== commentId)
+    .map((comment) => ({
+      ...comment,
+      replies: (comment.replies ?? []).filter(
+        (reply) => reply.id !== commentId,
+      ),
+    }));
 }
 
-function timeAgo(ms: number) {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return "baru saja";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} mnt lalu`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} jam lalu`;
-  const d = Math.floor(h / 24);
-  return `${d} hari lalu`;
-}
+function CommentRow({
+  comment,
+  deletingId,
+  onDelete,
+}: {
+  comment: CommentItem;
+  deletingId: string | null;
+  onDelete: (comment: CommentItem) => void;
+}) {
+  const deleting = deletingId === comment.id;
+  const replies = comment.replies ?? [];
 
-interface ProductPost {
-  id: number;
-  title: string;
-  description: string;
-  category: string;
-  brand?: string;
-  price: number;
-  rating: number;
-  stock: number;
-  thumbnail: string;
-  images: string[];
-  _user: UserProfile;
-  _likeBase: number;
-  _commentSeed: number;
-  _postedMs: number;
-}
-
-interface CommentItem {
-  name: string;
-  avatar: string;
-  text: string;
-  ago: string;
+  return (
+    <div className="modal-comment-item">
+      <Avatar
+        className="modal-comment-avatar"
+        avatarUrl={comment.author.avatarUrl}
+        label={authorName(comment.author)}
+      />
+      <div className="modal-comment-body">
+        <span className="modal-comment-name">{authorName(comment.author)}</span>
+        <span className="modal-comment-ago">
+          {formatTimeAgo(comment.createdAt)}
+        </span>
+        <p className="modal-comment-text">{comment.content}</p>
+        {comment.isAuthor && (
+          <button
+            type="button"
+            onClick={() => onDelete(comment)}
+            disabled={deleting}
+            aria-label="Hapus komentar"
+            style={{
+              border: 0,
+              background: "transparent",
+              padding: 0,
+              fontSize: "12px",
+              color: "#b91c1c",
+              cursor: deleting ? "not-allowed" : "pointer",
+            }}
+          >
+            {deleting ? "Menghapus…" : "Hapus"}
+          </button>
+        )}
+        {replies.length > 0 && (
+          <div
+            style={{
+              marginTop: "8px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            }}
+          >
+            {replies.map((reply) => (
+              <CommentRow
+                key={reply.id}
+                comment={reply}
+                deletingId={deletingId}
+                onDelete={onDelete}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export default function FeedView() {
-  const { addCartItem } = useCart();
-  const [posts, setPosts] = useState<ProductPost[]>([]);
+  const { status, user } = useAuth();
+
+  const [feedType, setFeedType] = useState<FeedType>("for_you");
+  const [posts, setPosts] = useState<FeedPost[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-  const [activeCategory, setActiveCategory] = useState("all");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
 
-  const [likedIds, setLikedIds] = useState<Set<number>>(new Set());
-  const [savedIds, setSavedIds] = useState<Set<number>>(new Set());
-  const [commentsMap, setCommentsMap] = useState<Record<number, CommentItem[]>>({});
+  const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+  const [likingIds, setLikingIds] = useState<Set<string>>(new Set());
+  const [notice, setNotice] = useState<Notice | null>(null);
 
-  const [modalPost, setModalPost] = useState<ProductPost | null>(null);
-  const [cartActionMessage, setCartActionMessage] = useState("");
-  const [modalImageIndex, setModalImageIndex] = useState(0);
+  const [modalPostId, setModalPostId] = useState<string | null>(null);
+  const [activeProductId, setActiveProductId] = useState<string | null>(null);
+
+  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState("");
+  const [commentsCursor, setCommentsCursor] = useState<string | null>(null);
+  const [commentsHasMore, setCommentsHasMore] = useState(false);
+  const [loadingMoreComments, setLoadingMoreComments] = useState(false);
   const [newCommentText, setNewCommentText] = useState("");
+  const [posting, setPosting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const commentInputRef = useRef<HTMLInputElement>(null);
 
-  // Load persistence
+  const modalPost = posts.find((post) => post.id === modalPostId) ?? null;
+  const followingNeedsLogin = feedType === "following" && status === "guest";
+
+  // Bookmarks stay on the device (the backend has no "save" endpoint). Old fake like/comment caches are dropped.
   useEffect(() => {
     try {
-      const storedLikes = localStorage.getItem("socmark_liked");
-      if (storedLikes) setLikedIds(new Set(JSON.parse(storedLikes)));
-
-      const storedSaved = localStorage.getItem("socmark_saved");
-      if (storedSaved) setSavedIds(new Set(JSON.parse(storedSaved)));
-
-      const storedComments = localStorage.getItem("socmark_comments");
-      if (storedComments) setCommentsMap(JSON.parse(storedComments));
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const persistData = (
-    likes: Set<number>,
-    saved: Set<number>,
-    comments: Record<number, CommentItem[]>
-  ) => {
-    try {
-      localStorage.setItem("socmark_liked", JSON.stringify(Array.from(likes)));
-      localStorage.setItem("socmark_saved", JSON.stringify(Array.from(saved)));
-      localStorage.setItem("socmark_comments", JSON.stringify(comments));
-    } catch {
-      // ignore
-    }
-  };
-
-  useEffect(() => {
-    async function loadProducts() {
-      setLoading(true);
-      setError(false);
-      try {
-        const res = await fetch("https://dummyjson.com/products?limit=50");
-        if (!res.ok) throw new Error();
-        const data = await res.json();
-        const built: ProductPost[] = (data.products || []).map(
-          (p: any, index: number) => {
-            const user = USERS[index % USERS.length];
-            const likeBase = Math.round(p.rating * 40 + index * 7);
-            const commentSeed = Math.round(p.stock / 3 + index * 2);
-            const postedMs = Date.now() - (index * 2.7 + 2) * 3600000;
-            return {
-              ...p,
-              _user: user,
-              _likeBase: likeBase,
-              _commentSeed: commentSeed,
-              _postedMs: postedMs,
-            };
-          }
+      const storedSaved = localStorage.getItem(SAVED_STORAGE_KEY);
+      /* eslint-disable react-hooks/set-state-in-effect -- one-time rehydrate of bookmarks from localStorage */
+      if (storedSaved)
+        setSavedIds(
+          new Set((JSON.parse(storedSaved) as unknown[]).map(String)),
         );
-        setPosts(built);
-      } catch {
-        setError(true);
-      } finally {
-        setLoading(false);
-      }
+      /* eslint-enable react-hooks/set-state-in-effect */
+      localStorage.removeItem("socmark_liked");
+      localStorage.removeItem("socmark_comments");
+    } catch {
+      // ignore
     }
-    loadProducts();
   }, []);
 
-  const categories = useMemo(() => {
-    const cats = Array.from(new Set(posts.map((p) => p.category))).sort();
-    return ["all", ...cats];
-  }, [posts]);
+  // Load the first page of the live feed (re-runs when the tab changes or the auth state settles).
+  useEffect(() => {
+    if (status === "loading") return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const page = await fetchFeed({ feedType, limit: FEED_PAGE_SIZE });
+        if (cancelled) return;
+        setPosts(page.data);
+        setNextCursor(page.nextCursor);
+        setHasMore(page.hasMore);
+        setError("");
+      } catch (caught) {
+        if (cancelled) return;
+        setPosts([]);
+        setNextCursor(null);
+        setHasMore(false);
+        setError(
+          errorMessage(
+            caught,
+            "Gagal memuat posting. Periksa koneksi lalu muat ulang.",
+          ),
+        );
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [status, feedType, reloadKey]);
 
-  const filteredPosts = useMemo(() => {
-    if (activeCategory === "all") return posts;
-    return posts.filter((p) => p.category === activeCategory);
-  }, [posts, activeCategory]);
+  // Load the comments of the open post.
+  useEffect(() => {
+    if (!modalPostId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const page = await fetchComments(modalPostId);
+        if (cancelled) return;
+        setComments(page.data);
+        setCommentsCursor(page.nextCursor);
+        setCommentsHasMore(page.hasMore);
+        setCommentsError("");
+      } catch (caught) {
+        if (cancelled) return;
+        setComments([]);
+        setCommentsCursor(null);
+        setCommentsHasMore(false);
+        setCommentsError(errorMessage(caught, "Gagal memuat komentar."));
+      } finally {
+        if (!cancelled) setCommentsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [modalPostId, status]);
 
-  const toggleLike = (id: number) => {
-    setLikedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      persistData(next, savedIds, commentsMap);
-      return next;
-    });
+  const patchPost = (postId: string, patch: (post: FeedPost) => FeedPost) => {
+    setPosts((previous) =>
+      previous.map((post) => (post.id === postId ? patch(post) : post)),
+    );
   };
 
-  const toggleSave = (id: number) => {
+  const promptLogin = (message: string) =>
+    setNotice({ message, needsLogin: true });
+
+  const selectFeedType = (next: FeedType) => {
+    if (next === feedType) return;
+    setLoading(true);
+    setError("");
+    setNotice(null);
+    setFeedType(next);
+  };
+
+  const retryLoad = () => {
+    setLoading(true);
+    setError("");
+    setReloadKey((key) => key + 1);
+  };
+
+  const loadMorePosts = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetchFeed({
+        feedType,
+        cursor: nextCursor,
+        limit: FEED_PAGE_SIZE,
+      });
+      setPosts((previous) => {
+        const seen = new Set(previous.map((post) => post.id));
+        return [...previous, ...page.data.filter((post) => !seen.has(post.id))];
+      });
+      setNextCursor(page.nextCursor);
+      setHasMore(page.hasMore);
+    } catch (caught) {
+      setNotice({
+        message: errorMessage(caught, "Gagal memuat posting lainnya."),
+        needsLogin: false,
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const toggleSave = (id: string) => {
     setSavedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      persistData(likedIds, next, commentsMap);
+      try {
+        localStorage.setItem(
+          SAVED_STORAGE_KEY,
+          JSON.stringify(Array.from(next)),
+        );
+      } catch {
+        // ignore
+      }
       return next;
     });
   };
 
-  const handleOpenModal = (post: ProductPost, focusComment = false) => {
-    setModalPost(post);
-    setCartActionMessage("");
-    setModalImageIndex(0);
+  const handleToggleLike = async (post: FeedPost) => {
+    if (status !== "authenticated") {
+      promptLogin("Masuk untuk menyukai postingan.");
+      return;
+    }
+    if (likingIds.has(post.id)) return;
+    setLikingIds((previous) => new Set(previous).add(post.id));
+    try {
+      const result = await toggleLike(post.id);
+      patchPost(post.id, (current) => ({
+        ...current,
+        metrics: { ...current.metrics, likesCount: result.likesCount },
+        userContext: { ...current.userContext, isLiked: result.isLiked },
+      }));
+    } catch (caught) {
+      if (isAuthError(caught))
+        promptLogin("Sesi Anda berakhir. Masuk lagi untuk menyukai postingan.");
+      else setNotice({ message: errorMessage(caught), needsLogin: false });
+    } finally {
+      setLikingIds((previous) => {
+        const next = new Set(previous);
+        next.delete(post.id);
+        return next;
+      });
+    }
+  };
+
+  const handleOpenModal = (post: FeedPost, focusComment = false) => {
+    setModalPostId(post.id);
+    setActiveProductId(null);
+    setComments([]);
+    setCommentsCursor(null);
+    setCommentsHasMore(false);
+    setCommentsError("");
+    setCommentsLoading(true);
+    setNewCommentText("");
+    setNotice(null);
     if (focusComment) {
       setTimeout(() => commentInputRef.current?.focus(), 150);
     }
   };
 
-  const handleAddToCart = async () => {
-    if (!modalPost) return;
-    setCartActionMessage("");
+  const handleCloseModal = () => {
+    setModalPostId(null);
+    setActiveProductId(null);
+    setNotice(null);
+  };
+
+  const loadMoreComments = async () => {
+    if (!modalPostId || !commentsCursor || loadingMoreComments) return;
+    setLoadingMoreComments(true);
     try {
-      const merchantName = modalPost.brand?.trim() || `${formatCategory(modalPost.category)} Studio`;
-      addCartItem({
-        id: `product-${modalPost.id}`,
-        productId: String(modalPost.id),
-        title: modalPost.title,
-        unitPrice: modalPost.price,
-        image: modalPost.thumbnail,
-        shopId: merchantName.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-        shopName: merchantName,
-        officialStore: Boolean(modalPost.brand?.trim()),
-        variant: "Standard",
-        sourceCreator: modalPost._user.handle,
-        sourcePostId: modalPost.id,
+      const page = await fetchComments(modalPostId, { cursor: commentsCursor });
+      setComments((previous) => {
+        const seen = new Set(previous.map((comment) => comment.id));
+        return [
+          ...previous,
+          ...page.data.filter((comment) => !seen.has(comment.id)),
+        ];
       });
-      setCartActionMessage(`${modalPost.title} ditambahkan ke keranjang.`);
-    } catch (error) {
-      setCartActionMessage(
-        error instanceof Error ? error.message : "Gagal menambahkan produk ke keranjang.",
-      );
+      setCommentsCursor(page.nextCursor);
+      setCommentsHasMore(page.hasMore);
+    } catch (caught) {
+      setNotice({
+        message: errorMessage(caught, "Gagal memuat komentar lainnya."),
+        needsLogin: false,
+      });
+    } finally {
+      setLoadingMoreComments(false);
     }
   };
 
-  const handleAddComment = () => {
-    if (!modalPost || !newCommentText.trim()) return;
-    const newComment: CommentItem = {
-      name: "Kamu",
-      avatar: "https://i.pravatar.cc/40?img=33",
-      text: newCommentText.trim(),
-      ago: "baru saja",
-    };
-
-    setCommentsMap((prev) => {
-      const list = prev[modalPost.id] || [];
-      const updated = {
-        ...prev,
-        [modalPost.id]: [...list, newComment],
-      };
-      persistData(likedIds, savedIds, updated);
-      return updated;
-    });
-
-    setNewCommentText("");
-  };
-
-  const getSeedComments = (post: ProductPost) => {
-    const count = Math.min(post._commentSeed, 6);
-    const results: CommentItem[] = [];
-    for (let i = 0; i < count; i++) {
-      const u = SEED_COMMENTS[i % SEED_COMMENTS.length];
-      const text = u.texts[(post.id + i) % u.texts.length];
-      results.push({
-        name: u.name,
-        avatar: u.avatar,
-        text,
-        ago: SEED_AGOS[i % SEED_AGOS.length],
-      });
+  const handleAddComment = async () => {
+    if (!modalPost) return;
+    const content = newCommentText.trim();
+    if (!content || posting) return;
+    if (status !== "authenticated") {
+      promptLogin("Masuk untuk menulis komentar.");
+      return;
     }
-    return results;
+    setPosting(true);
+    try {
+      const result = await createComment(modalPost.id, content);
+      setComments((previous) => [result.comment, ...previous]);
+      patchPost(modalPost.id, (current) => ({
+        ...current,
+        metrics: { ...current.metrics, commentsCount: result.commentsCount },
+      }));
+      setNewCommentText("");
+    } catch (caught) {
+      if (isAuthError(caught))
+        promptLogin("Sesi Anda berakhir. Masuk lagi untuk menulis komentar.");
+      else setNotice({ message: errorMessage(caught), needsLogin: false });
+    } finally {
+      setPosting(false);
+    }
   };
+
+  const handleDeleteComment = async (comment: CommentItem) => {
+    if (!modalPost || deletingId) return;
+    setDeletingId(comment.id);
+    try {
+      const result = await deleteComment(modalPost.id, comment.id);
+      setComments((previous) => withoutComment(previous, comment.id));
+      patchPost(modalPost.id, (current) => ({
+        ...current,
+        metrics: { ...current.metrics, commentsCount: result.commentsCount },
+      }));
+    } catch (caught) {
+      if (isAuthError(caught))
+        promptLogin("Sesi Anda berakhir. Masuk lagi untuk menghapus komentar.");
+      else setNotice({ message: errorMessage(caught), needsLogin: false });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const ownName = user?.displayName || user?.username || "Kamu";
 
   return (
     <div className="feed-page-body flex-1 flex flex-col">
@@ -268,43 +421,59 @@ export default function FeedView() {
           </p>
         </div>
 
-        {/* Filter Pill Bar */}
-        <div className="feed-filter-bar" role="tablist" aria-label="Filter kategori">
-          {categories.map((cat) => (
+        {/* Feed tabs (the backend feed supports For You / Following) */}
+        <div className="feed-filter-bar" role="tablist" aria-label="Jenis feed">
+          {FEED_TABS.map((tab) => (
             <button
-              key={cat}
-              className={`feed-filter-pill ${activeCategory === cat ? "active" : ""}`}
-              onClick={() => setActiveCategory(cat)}
+              key={tab.id}
+              className={`feed-filter-pill ${feedType === tab.id ? "active" : ""}`}
+              onClick={() => selectFeedType(tab.id)}
               role="tab"
-              aria-selected={activeCategory === cat}
+              aria-selected={feedType === tab.id}
             >
-              {cat === "all" ? "Semua" : formatCategory(cat)}
+              {tab.label}
             </button>
           ))}
         </div>
 
+        {!modalPost && notice && (
+          <NoticeBar notice={notice} onClose={() => setNotice(null)} />
+        )}
+
         {/* Masonry / Grid */}
-        <section id="product-container" className="product-container" aria-live="polite">
+        <section
+          id="product-container"
+          className="product-container"
+          aria-live="polite"
+        >
           {loading && <p className="product-state">Memuat posting…</p>}
-          {error && (
+          {!loading && error && (
             <p className="product-state product-error">
-              Gagal memuat posting. Periksa koneksi lalu muat ulang.
+              {error}{" "}
+              <button type="button" className="btn-explore" onClick={retryLoad}>
+                Coba lagi
+              </button>
             </p>
           )}
-          {!loading && !error && filteredPosts.length === 0 && (
-            <p className="product-state">Tidak ada posting di kategori ini.</p>
+          {!loading && !error && followingNeedsLogin && (
+            <p className="product-state">
+              Masuk untuk melihat posting dari kreator yang Anda ikuti.
+            </p>
+          )}
+          {!loading && !error && !followingNeedsLogin && posts.length === 0 && (
+            <p className="product-state">
+              {feedType === "following"
+                ? "Belum ada posting dari kreator yang Anda ikuti."
+                : "Belum ada posting."}
+            </p>
           )}
 
           {!loading &&
             !error &&
-            filteredPosts.map((post) => {
-              const isLiked = likedIds.has(post.id);
+            posts.map((post) => {
+              const isLiked = post.userContext.isLiked;
               const isSaved = savedIds.has(post.id);
-              const likesCount = post._likeBase + (isLiked ? 1 : 0);
-              const commentsCount =
-                (commentsMap[post.id] || []).length + post._commentSeed;
-              const imageSrc = post.images?.[0] || post.thumbnail || "";
-              const ago = timeAgo(Date.now() - post._postedMs);
+              const name = authorName(post.author);
 
               return (
                 <article
@@ -321,17 +490,20 @@ export default function FeedView() {
                   }}
                 >
                   <div className="product-visual">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       className="product-image"
-                      src={imageSrc}
-                      alt={post.title}
+                      src={postImage(post)}
+                      alt={post.caption || `Postingan ${name}`}
                       loading="lazy"
                     />
 
-                    {/* Category pill top-left */}
-                    <span className="product-category-pill">
-                      {formatCategory(post.category)}
-                    </span>
+                    {/* Tagged-products pill top-left */}
+                    {post.taggedProducts.length > 0 && (
+                      <span className="product-category-pill">
+                        {post.taggedProducts.length} produk
+                      </span>
+                    )}
 
                     {/* Save button top-right */}
                     <button
@@ -359,31 +531,30 @@ export default function FeedView() {
                   {/* Card footer: poster info + actions */}
                   <div className="post-card-footer">
                     <div className="post-poster-row">
-                      <img
+                      <Avatar
                         className="post-avatar"
-                        src={post._user.avatar}
-                        alt={post._user.name}
-                        loading="lazy"
+                        avatarUrl={post.author.avatarUrl}
+                        label={name}
                       />
                       <div className="post-poster-info">
-                        <span className="post-poster-name">
-                          {post._user.name}
-                        </span>
+                        <span className="post-poster-name">{name}</span>
                         <span className="post-poster-meta">
-                          {post._user.handle} · {ago}
+                          @{post.author.username}
                         </span>
                       </div>
                     </div>
-                    <p className="post-card-title">{post.title}</p>
+                    <p className="post-card-title">{post.caption}</p>
                     <div className="post-card-actions">
                       <button
                         type="button"
                         className={`post-action-btn like-btn ${isLiked ? "active" : ""}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          toggleLike(post.id);
+                          handleToggleLike(post);
                         }}
+                        disabled={likingIds.has(post.id)}
                         aria-label="Suka"
+                        aria-pressed={isLiked}
                       >
                         <svg
                           viewBox="0 0 24 24"
@@ -397,7 +568,9 @@ export default function FeedView() {
                         >
                           <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
                         </svg>
-                        <span className="like-count">{likesCount}</span>
+                        <span className="like-count">
+                          {post.metrics.likesCount}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -420,7 +593,7 @@ export default function FeedView() {
                         >
                           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
                         </svg>
-                        <span>{commentsCount}</span>
+                        <span>{post.metrics.commentsCount}</span>
                       </button>
                     </div>
                   </div>
@@ -428,6 +601,25 @@ export default function FeedView() {
               );
             })}
         </section>
+
+        {!loading && !error && hasMore && (
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "center",
+              margin: "1.5rem 0",
+            }}
+          >
+            <button
+              type="button"
+              className="btn-explore"
+              onClick={loadMorePosts}
+              disabled={loadingMore}
+            >
+              {loadingMore ? "Memuat…" : "Muat lebih banyak"}
+            </button>
+          </div>
+        )}
       </main>
 
       {/* Post Detail Modal */}
@@ -438,14 +630,14 @@ export default function FeedView() {
           aria-modal="true"
           aria-label="Detail posting"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setModalPost(null);
+            if (e.target === e.currentTarget) handleCloseModal();
           }}
         >
           <div className="product-modal-card">
             <button
               type="button"
               className="product-modal-close"
-              onClick={() => setModalPost(null)}
+              onClick={handleCloseModal}
               aria-label="Tutup detail posting"
             >
               <svg
@@ -464,52 +656,54 @@ export default function FeedView() {
             </button>
 
             <div className="product-modal-inner">
-              {/* Gallery Side */}
+              {/* Gallery Side: post image with tappable product pins */}
               <div className="modal-gallery">
-                <img
-                  className="modal-main-img"
-                  src={modalPost.images?.[modalImageIndex] || modalPost.thumbnail}
-                  alt={modalPost.title}
-                />
-                {modalPost.images && modalPost.images.length > 1 && (
-                  <div className="modal-thumbs">
-                    {modalPost.images.slice(0, 5).map((img, i) => (
-                      <img
-                        key={i}
-                        className={`modal-thumb ${i === modalImageIndex ? "active" : ""}`}
-                        src={img}
-                        alt={`${modalPost.title} ${i + 1}`}
-                        onClick={() => setModalImageIndex(i)}
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") setModalImageIndex(i);
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
+                <div
+                  style={{
+                    position: "relative",
+                    display: "inline-block",
+                    maxWidth: "100%",
+                  }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    className="modal-main-img"
+                    src={postImage(modalPost)}
+                    alt={
+                      modalPost.caption ||
+                      `Postingan ${authorName(modalPost.author)}`
+                    }
+                  />
+                  <ProductPins
+                    products={modalPost.taggedProducts}
+                    activeProductId={activeProductId}
+                    onSelect={setActiveProductId}
+                  />
+                </div>
               </div>
 
               {/* Info / Comment Side */}
               <div className="modal-info">
+                {notice && (
+                  <NoticeBar notice={notice} onClose={() => setNotice(null)} />
+                )}
+
                 {/* Poster */}
                 <div className="modal-poster-row">
-                  <img
+                  <Avatar
                     className="modal-poster-avatar"
-                    src={modalPost._user.avatar}
-                    alt={modalPost._user.name}
+                    avatarUrl={modalPost.author.avatarUrl}
+                    label={authorName(modalPost.author)}
                   />
                   <div>
-                    <p className="modal-poster-name">{modalPost._user.name}</p>
+                    <p className="modal-poster-name">
+                      {authorName(modalPost.author)}
+                    </p>
                     <p className="modal-poster-meta">
-                      {modalPost._user.handle} ·{" "}
-                      {timeAgo(Date.now() - modalPost._postedMs)}
+                      @{modalPost.author.username}
                     </p>
                   </div>
                   <div className="modal-meta-right">
-                    <span className="modal-category-pill">
-                      {formatCategory(modalPost.category)}
-                    </span>
                     <button
                       type="button"
                       className={`modal-save-btn ${savedIds.has(modalPost.id) ? "saved" : ""}`}
@@ -517,7 +711,9 @@ export default function FeedView() {
                     >
                       <svg
                         viewBox="0 0 24 24"
-                        fill={savedIds.has(modalPost.id) ? "currentColor" : "none"}
+                        fill={
+                          savedIds.has(modalPost.id) ? "currentColor" : "none"
+                        }
                         stroke="currentColor"
                         strokeWidth="2"
                         width="15"
@@ -530,33 +726,38 @@ export default function FeedView() {
                   </div>
                 </div>
 
-                <h2 className="modal-title">{modalPost.title}</h2>
-                <p className="modal-desc">{modalPost.description}</p>
-                <button
-                  type="button"
-                  className="modal-add-cart-button"
-                  onClick={handleAddToCart}
-                >
-                  Tambah ke keranjang · ${modalPost.price.toFixed(2)}
-                </button>
-                {cartActionMessage && (
-                  <p className="modal-cart-status" role="status">
-                    {cartActionMessage}
-                  </p>
+                {modalPost.caption && (
+                  <h2 className="modal-title">{modalPost.caption}</h2>
                 )}
+
+                {/* Product pins: quick-view + zero-click add-to-cart */}
+                <ProductQuickView
+                  key={modalPost.id}
+                  postId={modalPost.id}
+                  products={modalPost.taggedProducts}
+                  activeProductId={activeProductId}
+                  onSelect={setActiveProductId}
+                  onRequireLogin={() =>
+                    promptLogin("Masuk untuk menambahkan produk ke keranjang.")
+                  }
+                />
 
                 {/* Like row */}
                 <div className="modal-like-row">
                   <button
                     type="button"
-                    className={`modal-like-btn ${likedIds.has(modalPost.id) ? "active" : ""}`}
-                    onClick={() => toggleLike(modalPost.id)}
+                    className={`modal-like-btn ${modalPost.userContext.isLiked ? "active" : ""}`}
+                    onClick={() => handleToggleLike(modalPost)}
+                    disabled={likingIds.has(modalPost.id)}
+                    aria-pressed={modalPost.userContext.isLiked}
                   >
                     <svg
                       viewBox="0 0 24 24"
                       width="18"
                       height="18"
-                      fill={likedIds.has(modalPost.id) ? "currentColor" : "none"}
+                      fill={
+                        modalPost.userContext.isLiked ? "currentColor" : "none"
+                      }
                       stroke="currentColor"
                       strokeWidth="2"
                       strokeLinecap="round"
@@ -565,7 +766,7 @@ export default function FeedView() {
                       <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
                     </svg>
                     <span className="modal-like-count">
-                      {modalPost._likeBase + (likedIds.has(modalPost.id) ? 1 : 0)} suka
+                      {modalPost.metrics.likesCount} suka
                     </span>
                   </button>
                   <span className="modal-comment-stat">
@@ -579,7 +780,7 @@ export default function FeedView() {
                     >
                       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
                     </svg>
-                    {[...getSeedComments(modalPost), ...(commentsMap[modalPost.id] || [])].length} komentar
+                    {modalPost.metrics.commentsCount} komentar
                   </span>
                 </div>
 
@@ -587,31 +788,74 @@ export default function FeedView() {
                 <div className="modal-comments-section">
                   <p className="modal-comments-label">Komentar</p>
                   <div className="modal-comments-list">
-                    {[...getSeedComments(modalPost), ...(commentsMap[modalPost.id] || [])].map((c, idx) => (
-                      <div className="modal-comment-item" key={idx}>
-                        <img className="modal-comment-avatar" src={c.avatar} alt={c.name} />
-                        <div className="modal-comment-body">
-                          <span className="modal-comment-name">{c.name}</span>
-                          <span className="modal-comment-ago">{c.ago}</span>
-                          <p className="modal-comment-text">{c.text}</p>
-                        </div>
-                      </div>
-                    ))}
+                    {commentsLoading && (
+                      <p className="modal-comment-text">Memuat komentar…</p>
+                    )}
+                    {!commentsLoading && commentsError && (
+                      <p
+                        className="modal-comment-text"
+                        role="alert"
+                        style={{ color: "#b91c1c" }}
+                      >
+                        {commentsError}
+                      </p>
+                    )}
+                    {!commentsLoading &&
+                      !commentsError &&
+                      comments.length === 0 && (
+                        <p className="modal-comment-text">
+                          Belum ada komentar. Jadilah yang pertama!
+                        </p>
+                      )}
+                    {!commentsLoading &&
+                      comments.map((comment) => (
+                        <CommentRow
+                          key={comment.id}
+                          comment={comment}
+                          deletingId={deletingId}
+                          onDelete={handleDeleteComment}
+                        />
+                      ))}
+                    {!commentsLoading && commentsHasMore && (
+                      <button
+                        type="button"
+                        onClick={loadMoreComments}
+                        disabled={loadingMoreComments}
+                        style={{
+                          alignSelf: "flex-start",
+                          border: 0,
+                          background: "transparent",
+                          padding: 0,
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          color: "#2563eb",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {loadingMoreComments
+                          ? "Memuat…"
+                          : "Muat komentar lainnya"}
+                      </button>
+                    )}
                   </div>
 
                   {/* Input comment */}
                   <div className="modal-comment-input-row">
-                    <img
+                    <Avatar
                       className="modal-comment-avatar"
-                      src="https://i.pravatar.cc/40?img=33"
-                      alt="Kamu"
+                      avatarUrl={user?.avatarUrl}
+                      label={ownName}
                     />
                     <div className="modal-comment-input-wrap">
                       <input
                         ref={commentInputRef}
                         type="text"
                         className="modal-comment-input"
-                        placeholder="Tulis komentar…"
+                        placeholder={
+                          status === "authenticated"
+                            ? "Tulis komentar…"
+                            : "Masuk untuk menulis komentar…"
+                        }
                         maxLength={280}
                         value={newCommentText}
                         onChange={(e) => setNewCommentText(e.target.value)}
@@ -624,6 +868,7 @@ export default function FeedView() {
                         type="button"
                         className="modal-comment-send"
                         onClick={handleAddComment}
+                        disabled={posting}
                         aria-label="Kirim komentar"
                       >
                         <svg
