@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "../context/AuthContext";
 import { useCart, type CartItem } from "../context/CartContext";
 import Footer from "../components/Footer";
 
@@ -14,8 +15,20 @@ const currency = new Intl.NumberFormat("en-US", {
 /* SVG Checkbox — draws both the unchecked (empty box) and checked (box + tick) states. */
 function CheckboxSvg({ checked }: { checked: boolean }) {
   return (
-    <svg className="cart-checkbox-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <rect className="checkbox-box" x="1.5" y="1.5" width="17" height="17" rx="5" />
+    <svg
+      className="cart-checkbox-svg"
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect
+        className="checkbox-box"
+        x="1.5"
+        y="1.5"
+        width="17"
+        height="17"
+        rx="5"
+      />
       {checked && <path className="checkbox-tick" d="m6 10.2 2.8 2.8L14 7.5" />}
     </svg>
   );
@@ -49,7 +62,12 @@ function Checkbox({
 
 function StoreIcon() {
   return (
-    <svg className="shop-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg
+      className="shop-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
       <path d="M3 10h18l-1.5-6h-15L3 10Z" />
       <path d="M5 10v10h14V10M9 20v-6h6v6M3 10c0 1.1.9 2 2 2s2-.9 2-2c0 1.1.9 2 2 2s2-.9 2-2c0 1.1.9 2 2 2s2-.9 2-2c0 1.1.9 2 2 2s2-.9 2-2" />
     </svg>
@@ -58,7 +76,12 @@ function StoreIcon() {
 
 function PlayIcon() {
   return (
-    <svg className="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg
+      className="attribution-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
       <rect x="1.5" y="2" width="13" height="12" rx="3" />
       <path d="m6.5 5.25 4 2.75-4 2.75v-5.5Z" />
     </svg>
@@ -91,7 +114,12 @@ function TrashIcon() {
 
 function ArrowRightIcon() {
   return (
-    <svg className="arrow-right-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <svg
+      className="arrow-right-icon"
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+    >
       <path d="M3 10h13m-5-5 5 5-5 5" />
     </svg>
   );
@@ -99,7 +127,12 @@ function ArrowRightIcon() {
 
 function ShieldCheckIcon() {
   return (
-    <svg className="shield-check-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg
+      className="shield-check-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
       <path d="M12 3 19 6v5c0 4.5-2.8 8-7 10-4.2-2-7-5.5-7-10V6l7-3Z" />
       <path d="m9 12 2 2 4-4" />
     </svg>
@@ -128,9 +161,20 @@ function groupByShop(items: CartItem[]) {
 
 export default function CartPage() {
   const router = useRouter();
-  const { hydrated, items, cartCount, setItemQuantity, removeCartItem } = useCart();
+  const { status } = useAuth();
+  const {
+    hydrated,
+    items,
+    cartCount,
+    error: loadError,
+    setItemQuantity,
+    removeCartItem,
+    clearCart,
+  } = useCart();
   const [unselectedIds, setUnselectedIds] = useState<Set<string>>(new Set());
   const [removingIds, setRemovingIds] = useState<Set<string>>(new Set());
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const [actionError, setActionError] = useState("");
   const [promoInput, setPromoInput] = useState("");
   const [promoApplied, setPromoApplied] = useState(false);
   const [promoMessage, setPromoMessage] = useState("");
@@ -147,16 +191,21 @@ export default function CartPage() {
     () => items.filter((item) => !unselectedIds.has(item.id)),
     [items, unselectedIds],
   );
-  const selectedCount = selectedItems.reduce((total, item) => total + item.quantity, 0);
-  const subtotal = selectedItems.reduce(
-    (total, item) => total + item.unitPrice * item.quantity,
+  const selectedCount = selectedItems.reduce(
+    (total, item) => total + item.quantity,
     0,
   );
+  const subtotal =
+    selectedItems.reduce(
+      (total, item) => total + Math.round(item.unitPrice * 100) * item.quantity,
+      0,
+    ) / 100;
   const discount = promoApplied ? Math.min(10, subtotal) : 0;
   const total = Math.max(0, subtotal - discount);
   const allSelected = items.length > 0 && selectedItems.length === items.length;
   const shopGroups = useMemo(() => groupByShop(items), [items]);
   const isEmpty = items.length === 0;
+  const isGuest = status === "guest";
 
   const toggleItem = (id: string) => {
     setUnselectedIds((previous) => {
@@ -188,24 +237,61 @@ export default function CartPage() {
     });
   };
 
+  const errorText = (error: unknown) =>
+    error instanceof Error ? error.message : "Terjadi kesalahan. Coba lagi.";
+
+  const changeQuantity = async (item: CartItem, quantity: number) => {
+    if (busyIds.has(item.id) || removingIds.has(item.id)) return;
+    setActionError("");
+    setBusyIds((previous) => new Set(previous).add(item.id));
+    try {
+      await setItemQuantity(item.id, quantity);
+    } catch (error) {
+      setActionError(errorText(error));
+    } finally {
+      setBusyIds((previous) => {
+        const next = new Set(previous);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
   const removeItem = (item: CartItem) => {
-    if (removingIds.has(item.id)) return;
+    if (removingIds.has(item.id) || busyIds.has(item.id)) return;
+    setActionError("");
     setRemovingIds((previous) => new Set(previous).add(item.id));
-    const timer = window.setTimeout(() => {
-      removeCartItem(item.id);
-      setUnselectedIds((previous) => {
-        const next = new Set(previous);
-        next.delete(item.id);
-        return next;
-      });
-      setRemovingIds((previous) => {
-        const next = new Set(previous);
-        next.delete(item.id);
-        return next;
-      });
+    const timer = window.setTimeout(async () => {
       removalTimers.current.delete(item.id);
+      try {
+        await removeCartItem(item.id);
+        setUnselectedIds((previous) => {
+          const next = new Set(previous);
+          next.delete(item.id);
+          return next;
+        });
+      } catch (error) {
+        setActionError(errorText(error));
+      } finally {
+        setRemovingIds((previous) => {
+          const next = new Set(previous);
+          next.delete(item.id);
+          return next;
+        });
+      }
     }, 220);
     removalTimers.current.set(item.id, timer);
+  };
+
+  const handleClearCart = async () => {
+    if (!window.confirm("Kosongkan seluruh keranjang?")) return;
+    setActionError("");
+    try {
+      await clearCart();
+      setUnselectedIds(new Set());
+    } catch (error) {
+      setActionError(errorText(error));
+    }
   };
 
   const applyPromo = () => {
@@ -229,25 +315,59 @@ export default function CartPage() {
                 ({cartCount} {cartCount === 1 ? "item" : "items"})
               </span>
             </h1>
-            <button
-              type="button"
-              className="btn-select-all"
-              aria-pressed={allSelected}
-              hidden={isEmpty}
-              onClick={toggleAll}
-            >
-              <span className={`cart-checkbox-wrap${allSelected ? " is-checked" : ""}`}>
-                <CheckboxSvg checked={allSelected} />
-              </span>
-              <span>Select All</span>
-            </button>
+            {!isEmpty && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.75rem",
+                }}
+              >
+                <button
+                  type="button"
+                  className="btn-select-all"
+                  aria-pressed={allSelected}
+                  onClick={toggleAll}
+                >
+                  <span
+                    className={`cart-checkbox-wrap${allSelected ? " is-checked" : ""}`}
+                  >
+                    <CheckboxSvg checked={allSelected} />
+                  </span>
+                  <span>Select All</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-select-all"
+                  onClick={handleClearCart}
+                >
+                  <span>Kosongkan</span>
+                </button>
+              </div>
+            )}
           </header>
+
+          {(loadError || actionError) && (
+            <p className="promo-message is-error" role="alert">
+              {actionError || loadError}
+            </p>
+          )}
+          {status === "loading" || (!hydrated && !isGuest) ? (
+            <p className="product-state" role="status">
+              Memuat keranjang…
+            </p>
+          ) : null}
 
           <div className="cart-content-layout" hidden={isEmpty}>
             {/* Kolom utama: list produk dikelompokkan per toko */}
-            <section className="cart-items-section" aria-label="Items in your cart">
+            <section
+              className="cart-items-section"
+              aria-label="Items in your cart"
+            >
               {shopGroups.map(([shopId, shopItems]) => {
-                const shopSelected = shopItems.every((item) => !unselectedIds.has(item.id));
+                const shopSelected = shopItems.every(
+                  (item) => !unselectedIds.has(item.id),
+                );
                 return (
                   <article className="shop-cart-card" key={shopId}>
                     <header className="shop-header">
@@ -260,9 +380,6 @@ export default function CartPage() {
                       <div className="shop-info">
                         <StoreIcon />
                         <h3>{shopItems[0].shopName}</h3>
-                        {shopItems.some((item) => item.officialStore) && (
-                          <span className="badge-official">Official Store</span>
-                        )}
                       </div>
                     </header>
 
@@ -280,7 +397,7 @@ export default function CartPage() {
                           />
                           <Image
                             className="item-thumb"
-                            src={item.image}
+                            src={item.image || "/images/cover.jpg"}
                             alt={item.title}
                             width={88}
                             height={88}
@@ -288,34 +405,62 @@ export default function CartPage() {
                           />
                           <div className="item-details">
                             <h4 className="item-title">{item.title}</h4>
-                            <div className="item-variant-tag">Varian: {item.variant}</div>
-
-                            {/* Attribution tag (ciri khas SocMark) */}
-                            <div className="creator-attribution-badge">
-                              <PlayIcon />
-                              <span>
-                                Ditambahkan dari video <strong>{item.sourceCreator}</strong>
-                              </span>
+                            <div className="item-variant-tag">
+                              Varian: {item.variant}
                             </div>
 
+                            {/* Attribution tag (ciri khas SocMark) */}
+                            {item.sourcePostId && (
+                              <div className="creator-attribution-badge">
+                                <PlayIcon />
+                                <span>
+                                  Ditambahkan dari{" "}
+                                  <strong>video kreator</strong>
+                                </span>
+                              </div>
+                            )}
+                            {!item.isAvailable && (
+                              <div className="item-variant-tag">
+                                Stok tidak mencukupi
+                              </div>
+                            )}
+
                             <div className="item-price-row">
-                              <span className="unit-price">{currency.format(item.unitPrice)}</span>
-                              <div className="quantity-controller" aria-label={`Quantity for ${item.title}`}>
+                              <span className="unit-price">
+                                {currency.format(item.unitPrice)}
+                              </span>
+                              <div
+                                className="quantity-controller"
+                                aria-label={`Quantity for ${item.title}`}
+                              >
                                 <button
                                   type="button"
                                   className="btn-qty-minus"
                                   aria-label={`Decrease quantity of ${item.title}`}
-                                  disabled={item.quantity <= 1}
-                                  onClick={() => setItemQuantity(item.id, item.quantity - 1)}
+                                  disabled={
+                                    item.quantity <= 1 || busyIds.has(item.id)
+                                  }
+                                  onClick={() =>
+                                    changeQuantity(item, item.quantity - 1)
+                                  }
                                 >
                                   <MinusIcon />
                                 </button>
-                                <span className="qty-value" aria-live="polite">{item.quantity}</span>
+                                <span className="qty-value" aria-live="polite">
+                                  {item.quantity}
+                                </span>
                                 <button
                                   type="button"
                                   className="btn-qty-plus"
                                   aria-label={`Increase quantity of ${item.title}`}
-                                  onClick={() => setItemQuantity(item.id, item.quantity + 1)}
+                                  disabled={
+                                    busyIds.has(item.id) ||
+                                    (item.inventoryQuantity !== null &&
+                                      item.quantity >= item.inventoryQuantity)
+                                  }
+                                  onClick={() =>
+                                    changeQuantity(item, item.quantity + 1)
+                                  }
                                 >
                                   <PlusIcon />
                                 </button>
@@ -354,12 +499,19 @@ export default function CartPage() {
                     placeholder="Enter coupon or promo code"
                     aria-label="Coupon or promo code"
                   />
-                  <button type="button" className="btn-apply-promo" onClick={applyPromo}>
+                  <button
+                    type="button"
+                    className="btn-apply-promo"
+                    onClick={applyPromo}
+                  >
                     Apply
                   </button>
                 </div>
                 {promoMessage && (
-                  <p className={`promo-message${promoApplied ? " is-success" : " is-error"}`} role="status">
+                  <p
+                    className={`promo-message${promoApplied ? " is-success" : " is-error"}`}
+                    role="status"
+                  >
                     {promoMessage}
                   </p>
                 )}
@@ -367,7 +519,9 @@ export default function CartPage() {
                 <div className="summary-calculation">
                   <div className="summary-row">
                     <span>Selected Items Subtotal</span>
-                    <span className="price-val">{currency.format(subtotal)}</span>
+                    <span className="price-val">
+                      {currency.format(subtotal)}
+                    </span>
                   </div>
                   <div className="summary-row">
                     <span>Estimated Shipping</span>
@@ -375,12 +529,16 @@ export default function CartPage() {
                   </div>
                   <div className="summary-row discount">
                     <span>Platform Voucher</span>
-                    <span className="discount-val">-{currency.format(discount)}</span>
+                    <span className="discount-val">
+                      -{currency.format(discount)}
+                    </span>
                   </div>
                   <hr className="divider" />
                   <div className="summary-total-row">
                     <span className="total-label">Estimated Total</span>
-                    <span className="total-price">{currency.format(total)}</span>
+                    <span className="total-price">
+                      {currency.format(total)}
+                    </span>
                   </div>
                 </div>
 
@@ -397,7 +555,8 @@ export default function CartPage() {
                 <div className="escrow-assurance-notice">
                   <ShieldCheckIcon />
                   <p>
-                    Transaksi dilindungi oleh <strong>SocMark Escrow Protection</strong>
+                    Transaksi dilindungi oleh{" "}
+                    <strong>SocMark Escrow Protection</strong>
                   </p>
                 </div>
               </div>
@@ -409,10 +568,22 @@ export default function CartPage() {
             <div className="empty-state-graphic">
               <EmptyBagIcon />
             </div>
-            <h2>Keranjang Belanja Masih Kosong</h2>
-            <p>Jelajahi video tren terbaru atau cari barang favorit Anda sekarang!</p>
-            <button type="button" className="btn-explore" onClick={() => router.push("/")}>
-              Explore Feed
+            <h2>
+              {isGuest
+                ? "Masuk untuk Melihat Keranjang"
+                : "Keranjang Belanja Masih Kosong"}
+            </h2>
+            <p>
+              {isGuest
+                ? "Keranjang Anda tersimpan di akun SocMark. Masuk untuk melihat dan mengelola belanjaan Anda."
+                : "Jelajahi video tren terbaru atau cari barang favorit Anda sekarang!"}
+            </p>
+            <button
+              type="button"
+              className="btn-explore"
+              onClick={() => router.push(isGuest ? "/login" : "/")}
+            >
+              {isGuest ? "Masuk" : "Explore Feed"}
             </button>
           </section>
         </div>

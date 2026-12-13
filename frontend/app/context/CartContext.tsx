@@ -9,122 +9,309 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { readStorage, STORAGE_KEYS, writeStorage } from "../lib/session";
+import { ApiError, apiFetch, HAS_API } from "../lib/api";
+import { STORAGE_KEYS, writeStorage } from "../lib/session";
+import { useAuth } from "./AuthContext";
 
 export interface CartItem {
+  /** Cart item UUID (used by PATCH / DELETE /api/v1/cart/items/:id). */
   id: string;
   productId: string;
   title: string;
   unitPrice: number;
+  lineTotal: number;
   image: string;
   shopId: string;
   shopName: string;
-  officialStore: boolean;
+  variantId: string | null;
   variant: string;
-  sourceCreator: string;
-  sourcePostId: number;
   quantity: number;
+  /** Variant stock, or null when the product has no variants. */
+  inventoryQuantity: number | null;
+  isAvailable: boolean;
+  sourcePostId: string | null;
 }
 
-interface NewCartItem extends Omit<CartItem, "quantity"> {
+export interface AddToCartInput {
+  productId: string;
+  variantId?: string;
   quantity?: number;
+  sourcePostId?: string;
 }
 
 interface CartContextValue {
+  /** True once the first cart sync finished (or the visitor is a guest). */
   hydrated: boolean;
   cartCount: number;
   items: CartItem[];
-  addCartItem: (item: NewCartItem) => void;
-  setItemQuantity: (id: string, quantity: number) => void;
-  removeCartItem: (id: string) => void;
+  /** Message of the last failed cart load, empty when everything is fine. */
+  error: string;
+  refreshCart: () => Promise<void>;
+  addToCart: (input: AddToCartInput) => Promise<void>;
+  setItemQuantity: (id: string, quantity: number) => Promise<void>;
+  removeCartItem: (id: string) => Promise<void>;
+  clearCart: () => Promise<void>;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
 
-function isCartItem(value: unknown): value is CartItem {
-  if (!value || typeof value !== "object") return false;
-  const item = value as Partial<CartItem>;
-  return (
-    typeof item.id === "string" &&
-    typeof item.productId === "string" &&
-    typeof item.title === "string" &&
-    typeof item.unitPrice === "number" &&
-    Number.isFinite(item.unitPrice) &&
-    typeof item.image === "string" &&
-    typeof item.shopId === "string" &&
-    typeof item.shopName === "string" &&
-    typeof item.officialStore === "boolean" &&
-    typeof item.variant === "string" &&
-    typeof item.sourceCreator === "string" &&
-    typeof item.sourcePostId === "number" &&
-    typeof item.quantity === "number" &&
-    Number.isInteger(item.quantity) &&
-    item.quantity > 0
+/* ---------------------------- API shapes ---------------------------- */
+
+interface ApiCartItem {
+  id: string;
+  productId: string;
+  name: string;
+  thumbnail: string;
+  variantId: string | null;
+  variantName: string | null;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  inventoryQuantity: number | null;
+  isAvailable: boolean;
+  sourcePostId: string | null;
+}
+
+interface ApiCartShop {
+  shopId: string;
+  shopName: string;
+  items: ApiCartItem[];
+}
+
+interface ApiCartResponse {
+  cartItemCount: number;
+  shops: ApiCartShop[];
+}
+
+interface ApiUpdateResponse {
+  cartItemCount: number;
+  item: {
+    id: string;
+    quantity: number;
+    unitPrice: number;
+    lineTotal: number;
+    inventoryQuantity: number | null;
+  };
+}
+
+const EMPTY_ITEMS: CartItem[] = [];
+
+async function cartRequest<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  if (!HAS_API) {
+    throw new ApiError(
+      "NEXT_PUBLIC_API_URL belum diatur. Hubungkan frontend ke backend SocMark.",
+      0,
+    );
+  }
+
+  let res: Response;
+  try {
+    res = await apiFetch(path, init);
+  } catch {
+    throw new ApiError("Tidak dapat terhubung ke server. Coba lagi nanti.", 0);
+  }
+
+  const data = (await res.json().catch(() => null)) as
+    | (T & { message?: string | string[] })
+    | null;
+
+  if (!res.ok) {
+    const raw = data?.message;
+    const message = Array.isArray(raw) ? raw.join(", ") : raw;
+    throw new ApiError(
+      message || "Gagal memproses keranjang. Coba lagi.",
+      res.status,
+    );
+  }
+  return data as T;
+}
+
+/** Flatten the shop-grouped API response into CartItem[] (grouping is derived again in the UI). */
+function itemsFromApi(response: ApiCartResponse): CartItem[] {
+  return (response.shops ?? []).flatMap((shop) =>
+    shop.items.map((item) => ({
+      id: item.id,
+      productId: item.productId,
+      title: item.name,
+      unitPrice: item.unitPrice,
+      lineTotal: item.lineTotal,
+      image: item.thumbnail,
+      shopId: shop.shopId,
+      shopName: shop.shopName,
+      variantId: item.variantId,
+      variant: item.variantName ?? "Standar",
+      quantity: item.quantity,
+      inventoryQuantity: item.inventoryQuantity,
+      isAvailable: item.isAvailable,
+      sourcePostId: item.sourcePostId,
+    })),
   );
 }
 
-function readCartItems(): CartItem[] {
-  const raw = readStorage(STORAGE_KEYS.cartItems);
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isCartItem) : [];
-  } catch {
-    return [];
-  }
+async function loadCart(): Promise<CartItem[]> {
+  return itemsFromApi(await cartRequest<ApiCartResponse>("/api/v1/cart/items"));
 }
 
+/* ----------------------------- Provider ----------------------------- */
+
 export function CartProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<CartItem[]>([]);
-  const [hydrated, setHydrated] = useState(false);
+  const { status, user } = useAuth();
+  const userId = user?.id ?? null;
+  const isAuthenticated = status === "authenticated" && userId !== null;
 
+  // The cart is tagged with the user it was loaded for, so a logout/login never shows someone else's items.
+  const [cart, setCart] = useState<{
+    ownerId: string;
+    items: CartItem[];
+  } | null>(null);
+  const [error, setError] = useState("");
+
+  // Sync the cart from the backend whenever the logged-in user changes.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- rehydrate the client cart from localStorage once
-    setItems(readCartItems());
-    setHydrated(true);
-  }, []);
+    if (!isAuthenticated || !userId) return;
+    // Drop the legacy client-only cart that used to live in localStorage.
+    writeStorage(STORAGE_KEYS.cartItems, null);
+    writeStorage(STORAGE_KEYS.cart, null);
 
-  useEffect(() => {
-    if (!hydrated) return;
-    const count = items.reduce((total, item) => total + item.quantity, 0);
-    writeStorage(STORAGE_KEYS.cartItems, JSON.stringify(items));
-    writeStorage(STORAGE_KEYS.cart, String(count));
-  }, [hydrated, items]);
-
-  const addCartItem = useCallback((item: NewCartItem) => {
-    const quantity =
-      item.quantity && Number.isInteger(item.quantity) && item.quantity > 0 ? item.quantity : 1;
-    setItems((previous) => {
-      const existing = previous.find((cartItem) => cartItem.id === item.id);
-      if (existing) {
-        return previous.map((cartItem) =>
-          cartItem.id === item.id ? { ...cartItem, quantity: cartItem.quantity + quantity } : cartItem,
+    let cancelled = false;
+    (async () => {
+      try {
+        const next = await loadCart();
+        if (cancelled) return;
+        setCart({ ownerId: userId, items: next });
+        setError("");
+      } catch (caught) {
+        if (cancelled) return;
+        setCart({ ownerId: userId, items: [] });
+        setError(
+          caught instanceof Error ? caught.message : "Gagal memuat keranjang.",
         );
       }
-      return [...previous, { ...item, quantity }];
-    });
-  }, []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, userId]);
 
-  const setItemQuantity = useCallback((id: string, quantity: number) => {
-    if (!Number.isInteger(quantity) || quantity < 1) {
-      throw new RangeError("Jumlah produk harus minimal 1.");
+  const loaded = isAuthenticated && cart !== null && cart.ownerId === userId;
+  const items = loaded ? cart.items : EMPTY_ITEMS;
+  const hydrated = status === "guest" || loaded;
+
+  const requireLogin = useCallback(() => {
+    if (!isAuthenticated || !userId) {
+      throw new ApiError("Silakan masuk untuk memakai keranjang.", 401);
     }
-    setItems((previous) =>
-      previous.map((item) => (item.id === id ? { ...item, quantity } : item)),
-    );
-  }, []);
+    return userId;
+  }, [isAuthenticated, userId]);
 
-  const removeCartItem = useCallback((id: string) => {
-    setItems((previous) => previous.filter((item) => item.id !== id));
-  }, []);
+  const refreshCart = useCallback(async () => {
+    const ownerId = requireLogin();
+    const next = await loadCart();
+    setCart({ ownerId, items: next });
+    setError("");
+  }, [requireLogin]);
+
+  const addToCart = useCallback(
+    async (input: AddToCartInput) => {
+      requireLogin();
+      await cartRequest("/api/v1/cart/items", {
+        method: "POST",
+        body: JSON.stringify({
+          productId: input.productId,
+          variantId: input.variantId,
+          quantity: input.quantity ?? 1,
+          sourcePostId: input.sourcePostId,
+        }),
+      });
+      // The add response has no prices/shop, so reload the grouped cart (also refreshes the navbar badge).
+      await refreshCart().catch(() => undefined);
+    },
+    [refreshCart, requireLogin],
+  );
+
+  const setItemQuantity = useCallback(
+    async (id: string, quantity: number) => {
+      if (!Number.isInteger(quantity) || quantity < 1) {
+        throw new RangeError("Jumlah produk harus minimal 1.");
+      }
+      const ownerId = requireLogin();
+      const response = await cartRequest<ApiUpdateResponse>(
+        `/api/v1/cart/items/${encodeURIComponent(id)}`,
+        { method: "PATCH", body: JSON.stringify({ quantity }) },
+      );
+      setCart((previous) =>
+        previous && previous.ownerId === ownerId
+          ? {
+              ownerId,
+              items: previous.items.map((item) =>
+                item.id === id
+                  ? {
+                      ...item,
+                      quantity: response.item.quantity,
+                      unitPrice: response.item.unitPrice,
+                      lineTotal: response.item.lineTotal,
+                      inventoryQuantity: response.item.inventoryQuantity,
+                    }
+                  : item,
+              ),
+            }
+          : previous,
+      );
+    },
+    [requireLogin],
+  );
+
+  const removeCartItem = useCallback(
+    async (id: string) => {
+      const ownerId = requireLogin();
+      await cartRequest(`/api/v1/cart/items/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      setCart((previous) =>
+        previous && previous.ownerId === ownerId
+          ? { ownerId, items: previous.items.filter((item) => item.id !== id) }
+          : previous,
+      );
+    },
+    [requireLogin],
+  );
+
+  const clearCart = useCallback(async () => {
+    const ownerId = requireLogin();
+    await cartRequest("/api/v1/cart/items", { method: "DELETE" });
+    setCart({ ownerId, items: [] });
+  }, [requireLogin]);
 
   const cartCount = useMemo(
     () => items.reduce((total, item) => total + item.quantity, 0),
     [items],
   );
   const value = useMemo(
-    () => ({ hydrated, cartCount, items, addCartItem, setItemQuantity, removeCartItem }),
-    [hydrated, cartCount, items, addCartItem, setItemQuantity, removeCartItem],
+    () => ({
+      hydrated,
+      cartCount,
+      items,
+      error,
+      refreshCart,
+      addToCart,
+      setItemQuantity,
+      removeCartItem,
+      clearCart,
+    }),
+    [
+      hydrated,
+      cartCount,
+      items,
+      error,
+      refreshCart,
+      addToCart,
+      setItemQuantity,
+      removeCartItem,
+      clearCart,
+    ],
   );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
