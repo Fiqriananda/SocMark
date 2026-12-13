@@ -32,6 +32,7 @@ import "./chat.css";
 
 const AI_THREAD_ID = "thread-socmark-ai";
 const FALLBACK_AVATAR = "/images/avatar.jpg";
+const SAFE_ATTACHMENT_URL_REGEX = /^(https?:\/\/|\/).+/i;
 
 interface UiMessage {
   id: string;
@@ -342,6 +343,7 @@ function ChatPageInner() {
           const ai = prev.find((t) => t.id === AI_THREAD_ID) ?? AI_ASSISTANT_THREAD;
           return [ai];
         });
+        setActiveId(AI_THREAD_ID);
         return;
       }
 
@@ -393,7 +395,6 @@ function ChatPageInner() {
     if (authStatus !== "authenticated" || !user || !recipientIdParam) return;
     const key = `${recipientIdParam}:${productIdParam ?? ""}`;
     if (handledRecipientRef.current === key) return;
-    handledRecipientRef.current = key;
 
     let cancelled = false;
     (async () => {
@@ -403,6 +404,7 @@ function ChatPageInner() {
           ...(productIdParam ? { associatedProductId: productIdParam } : {}),
         });
         if (cancelled) return;
+        handledRecipientRef.current = key;
         setThreads((prev) => {
           const ai = prev.find((t) => t.id === AI_THREAD_ID) ?? AI_ASSISTANT_THREAD;
           const others = prev.filter((t) => t.id !== AI_THREAD_ID && t.id !== convo.id);
@@ -505,7 +507,7 @@ function ChatPageInner() {
     if (!text && !trimmedAttachment) return;
     if (isAiReplying || isSending) return;
 
-    const targetThreadId = activeId;
+    const targetThreadId = activeThread.id;
 
     if (targetThreadId === AI_THREAD_ID) {
       if (!text) return;
@@ -592,6 +594,14 @@ function ChatPageInner() {
       return;
     }
 
+    if (
+      trimmedAttachment &&
+      !SAFE_ATTACHMENT_URL_REGEX.test(trimmedAttachment)
+    ) {
+      setToast("URL lampiran harus diawali http://, https://, atau /.");
+      return;
+    }
+
     setIsSending(true);
     try {
       const sent = await sendConversationMessage(targetThreadId, {
@@ -646,7 +656,9 @@ function ChatPageInner() {
         mode: "reply_suggestion",
         productTitle: activeThread.product?.title ?? "SocMark Item",
         buyerMessage: buyerText,
-        targetPrice: activeThread.product?.listPrice ?? 0,
+        ...(activeThread.product
+          ? { targetPrice: activeThread.product.listPrice }
+          : {}),
         prompt:
           "Write a polite, concise reply that protects our margin and reassures Escrow safety.",
       });
@@ -1225,14 +1237,16 @@ function ChatPageInner() {
                             : "bg-white text-slate-800 border border-slate-200 rounded-bl-xs"
                         }`}
                       >
-                        {msg.attachmentUrls.map((url, idx) => (
-                          <img
-                            key={`${msg.id}-att-${idx}`}
-                            src={url}
-                            alt="Attachment"
-                            className="mb-2 max-h-48 w-full rounded-lg object-cover"
-                          />
-                        ))}
+                        {msg.attachmentUrls
+                          .filter((url) => SAFE_ATTACHMENT_URL_REGEX.test(url))
+                          .map((url, idx) => (
+                            <img
+                              key={`${msg.id}-att-${idx}`}
+                              src={url}
+                              alt="Attachment"
+                              className="mb-2 max-h-48 w-full rounded-lg object-cover"
+                            />
+                          ))}
                         {msg.text && (
                           <p className="whitespace-pre-wrap leading-relaxed">
                             {msg.text}
@@ -1318,34 +1332,37 @@ function ChatPageInner() {
             </div>
 
             {/* Input Bar */}
-            <footer className="chat-input-bar border-t border-slate-200 bg-white p-3 space-y-2">
-              {attachmentInputOpen && !isAiThread && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="url"
-                    placeholder="Paste image URL (https://...)..."
-                    value={attachmentUrl}
-                    onChange={(e) => setAttachmentUrl(e.target.value)}
-                    className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAttachmentUrl("");
-                      setAttachmentInputOpen(false);
-                    }}
-                    className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:bg-slate-100"
-                  >
-                    Batal
-                  </button>
-                </div>
-              )}
-
+            <footer className="chat-input-bar border-t border-slate-200 bg-white p-3">
               <form
                 onSubmit={(e) => void sendMessage(e)}
-                className="w-full items-center"
-                style={{ display: "flex", flexDirection: "row", gap: "0.5rem" }}
+                className="w-full space-y-2"
               >
+                {attachmentInputOpen && !isAiThread && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      placeholder="Paste image URL (https://... atau /images/...)..."
+                      value={attachmentUrl}
+                      onChange={(e) => setAttachmentUrl(e.target.value)}
+                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs outline-none focus:border-indigo-500 focus:bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachmentUrl("");
+                        setAttachmentInputOpen(false);
+                      }}
+                      className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:bg-slate-100"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                )}
+
+                <div
+                  className="w-full items-center"
+                  style={{ display: "flex", flexDirection: "row", gap: "0.5rem" }}
+                >
                 {!isAiThread && (
                   <button
                     type="button"
@@ -1396,17 +1413,18 @@ function ChatPageInner() {
                   className="chat-text-input flex-1 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs outline-none focus:border-indigo-500 focus:bg-white"
                 />
 
-                <button
-                  type="submit"
-                  disabled={
-                    (!input.trim() && !attachmentUrl.trim()) ||
-                    isAiReplying ||
-                    isSending
-                  }
-                  className="btn-send-message shrink-0 rounded-xl bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-40"
-                >
-                  <Icon name="send" className="send-plane-icon h-4 w-4" />
-                </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      (!input.trim() && !attachmentUrl.trim()) ||
+                      isAiReplying ||
+                      isSending
+                    }
+                    className="btn-send-message shrink-0 rounded-xl bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-40"
+                  >
+                    <Icon name="send" className="send-plane-icon h-4 w-4" />
+                  </button>
+                </div>
               </form>
             </footer>
           </section>

@@ -685,16 +685,19 @@ function ProfilePageInner() {
                     Niche:{" "}
                     {profile.creatorProfile.contentNiche.join(", ") || "-"}
                   </p>
-                  {profile.creatorProfile.portfolioUrl && (
-                    <a
-                      href={profile.creatorProfile.portfolioUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-1 inline-block text-xs font-semibold text-indigo-600 hover:underline"
-                    >
-                      {profile.creatorProfile.portfolioUrl}
-                    </a>
-                  )}
+                  {profile.creatorProfile.portfolioUrl &&
+                    /^https?:\/\//i.test(
+                      profile.creatorProfile.portfolioUrl,
+                    ) && (
+                      <a
+                        href={profile.creatorProfile.portfolioUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1 inline-block text-xs font-semibold text-indigo-600 hover:underline"
+                      >
+                        {profile.creatorProfile.portfolioUrl}
+                      </a>
+                    )}
                 </div>
               )}
               <div className="text-xs text-slate-400">
