@@ -123,15 +123,32 @@ export interface AiSellerAssistResponse {
   model: string | null;
 }
 
-async function parseApiJson<T>(res: Response): Promise<T> {
+async function parseApiJson<T>(
+  res: Response,
+  fallbackMessage = 'Request failed. Please try again.',
+): Promise<T> {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const message = Array.isArray(data?.message)
       ? data.message.join(', ')
       : data?.message;
-    throw new ApiError(message || 'Unable to reach AI Assistant.', res.status);
+    throw new ApiError(message || fallbackMessage, res.status);
   }
   return data as T;
+}
+
+async function requestApiJson<T>(
+  path: string,
+  init: RequestInit = {},
+  fallbackMessage = 'Request failed. Please try again.',
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await apiFetch(path, init);
+  } catch {
+    throw new ApiError('Tidak dapat terhubung ke server. Coba lagi nanti.', 0);
+  }
+  return parseApiJson<T>(res, fallbackMessage);
 }
 
 export async function aiBotChat(payload: {
@@ -139,11 +156,14 @@ export async function aiBotChat(payload: {
   orderNumber?: string;
   history?: AiChatHistoryItem[];
 }): Promise<AiChatResponse> {
-  const res = await apiFetch('/api/v1/ai-bot/chat', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-  return parseApiJson<AiChatResponse>(res);
+  return requestApiJson<AiChatResponse>(
+    '/api/v1/ai-bot/chat',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Unable to reach AI Assistant.',
+  );
 }
 
 export async function aiBotRecommend(payload: {
@@ -153,11 +173,14 @@ export async function aiBotRecommend(payload: {
   category?: string;
   limit?: number;
 }): Promise<AiRecommendResponse> {
-  const res = await apiFetch('/api/v1/ai-bot/recommend', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-  return parseApiJson<AiRecommendResponse>(res);
+  return requestApiJson<AiRecommendResponse>(
+    '/api/v1/ai-bot/recommend',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Unable to reach AI Assistant.',
+  );
 }
 
 export async function aiBotSellerAssist(payload: {
@@ -167,9 +190,310 @@ export async function aiBotSellerAssist(payload: {
   buyerMessage?: string;
   targetPrice?: number;
 }): Promise<AiSellerAssistResponse> {
-  const res = await apiFetch('/api/v1/ai-bot/seller-assist', {
-    method: 'POST',
-    body: JSON.stringify(payload),
+  return requestApiJson<AiSellerAssistResponse>(
+    '/api/v1/ai-bot/seller-assist',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Unable to reach AI Assistant.',
+  );
+}
+
+// ================= Direct Messaging & Offers API (#46 / #52) =================
+
+export type ApiOfferStatus = 'pending' | 'accepted' | 'declined' | 'expired';
+
+export interface ChatPartnerDto {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  isVerified: boolean;
+}
+
+export interface ChatProductPreviewDto {
+  id: string;
+  title: string;
+  slug: string;
+  basePrice: number;
+  currency: string;
+  status: string;
+  thumbnail: string | null;
+}
+
+export interface ChatMessageDto {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  body: string | null;
+  attachmentUrls: string[];
+  isOffer: boolean;
+  offerAmount: number | null;
+  offerStatus: ApiOfferStatus | null;
+  createdAt: string;
+  sender?: ChatPartnerDto;
+}
+
+export interface ConversationDto {
+  id: string;
+  participantOne: string;
+  participantTwo: string;
+  associatedProductId: string | null;
+  updatedAt: string;
+  partner: ChatPartnerDto;
+  associatedProduct: ChatProductPreviewDto | null;
+  lastMessage: ChatMessageDto | null;
+}
+
+export interface ConversationListResponse {
+  items: ConversationDto[];
+  total: number;
+}
+
+export interface MessagesPageResponse {
+  conversationId: string;
+  items: ChatMessageDto[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export async function fetchConversations(): Promise<ConversationListResponse> {
+  return requestApiJson<ConversationListResponse>(
+    '/api/v1/conversations',
+    { method: 'GET' },
+    'Gagal memuat daftar percakapan.',
+  );
+}
+
+export async function createConversation(payload: {
+  recipientId: string;
+  associatedProductId?: string;
+}): Promise<ConversationDto> {
+  return requestApiJson<ConversationDto>(
+    '/api/v1/conversations',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Gagal memulai percakapan baru.',
+  );
+}
+
+export async function fetchConversationMessages(
+  conversationId: string,
+  page = 1,
+  limit = 50,
+): Promise<MessagesPageResponse> {
+  const params = new URLSearchParams({
+    page: String(page),
+    limit: String(limit),
   });
-  return parseApiJson<AiSellerAssistResponse>(res);
+  return requestApiJson<MessagesPageResponse>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages?${params.toString()}`,
+    { method: 'GET' },
+    'Gagal memuat riwayat pesan.',
+  );
+}
+
+export async function sendConversationMessage(
+  conversationId: string,
+  payload: {
+    body?: string;
+    attachmentUrls?: string[];
+    isOffer?: boolean;
+    offerAmount?: number;
+  },
+): Promise<ChatMessageDto> {
+  return requestApiJson<ChatMessageDto>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Gagal mengirim pesan.',
+  );
+}
+
+export async function respondToOffer(
+  messageId: string,
+  action: 'accept' | 'decline',
+): Promise<ChatMessageDto> {
+  return requestApiJson<ChatMessageDto>(
+    `/api/v1/messages/${encodeURIComponent(messageId)}/offer`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ action }),
+    },
+    'Gagal memproses penawaran.',
+  );
+}
+
+// ================= User Profiles & Social Graph API (#46 / #52) =================
+
+export interface UserCreatorProfileDto {
+  id: string;
+  contentNiche: string[];
+  socialLinks: Record<string, unknown>;
+  portfolioUrl: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface UserShopSummaryDto {
+  id: string;
+  shopName: string;
+  slug: string;
+  description: string | null;
+  logoUrl: string | null;
+  bannerUrl: string | null;
+  ratingAvg: number | null;
+  reviewCount: number | null;
+}
+
+export interface UserPostSummaryDto {
+  id: string;
+  caption: string | null;
+  mediaType: string;
+  mediaUrl: string;
+  thumbnailUrl: string;
+  status: string;
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  createdAt: string;
+}
+
+export interface UserProfileDto {
+  id: string;
+  username: string;
+  displayName: string;
+  bio: string | null;
+  avatarUrl: string | null;
+  coverPhotoUrl: string | null;
+  isVerified: boolean;
+  createdAt: string;
+  followersCount: number;
+  followingCount: number;
+  postsCount: number;
+  totalLikes: number;
+  isFollowing: boolean;
+  isOwnProfile: boolean;
+  creatorProfile: UserCreatorProfileDto | null;
+  shop: UserShopSummaryDto | null;
+  posts: UserPostSummaryDto[];
+}
+
+export interface FollowActionResponse {
+  targetUserId: string;
+  isFollowing: boolean;
+  followersCount: number;
+}
+
+export interface FollowUserSummaryDto {
+  id: string;
+  username: string;
+  displayName: string;
+  bio: string | null;
+  avatarUrl: string | null;
+  coverPhotoUrl: string | null;
+  isVerified: boolean;
+  createdAt: string;
+  followedAt: string;
+  isFollowing: boolean;
+}
+
+export interface FollowListResponse {
+  userId: string;
+  items: FollowUserSummaryDto[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export async function fetchMyProfile(): Promise<UserProfileDto> {
+  return requestApiJson<UserProfileDto>(
+    '/api/v1/users/me',
+    { method: 'GET' },
+    'Gagal memuat profil Anda.',
+  );
+}
+
+export async function fetchUserProfile(username: string): Promise<UserProfileDto> {
+  return requestApiJson<UserProfileDto>(
+    `/api/v1/users/${encodeURIComponent(username)}`,
+    { method: 'GET' },
+    'Gagal memuat profil pengguna.',
+  );
+}
+
+export async function updateMyProfile(payload: {
+  displayName?: string;
+  bio?: string | null;
+  avatarUrl?: string | null;
+  coverPhotoUrl?: string | null;
+}): Promise<UserProfileDto> {
+  return requestApiJson<UserProfileDto>(
+    '/api/v1/users/me',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    'Gagal menyimpan perubahan profil.',
+  );
+}
+
+export async function followUser(userId: string): Promise<FollowActionResponse> {
+  return requestApiJson<FollowActionResponse>(
+    `/api/v1/users/${encodeURIComponent(userId)}/follow`,
+    { method: 'POST' },
+    'Gagal mengikuti pengguna.',
+  );
+}
+
+export async function unfollowUser(userId: string): Promise<FollowActionResponse> {
+  return requestApiJson<FollowActionResponse>(
+    `/api/v1/users/${encodeURIComponent(userId)}/follow`,
+    { method: 'DELETE' },
+    'Gagal berhenti mengikuti pengguna.',
+  );
+}
+
+export async function fetchFollowers(
+  userId: string,
+  page = 1,
+  limit = 20,
+): Promise<FollowListResponse> {
+  const params = new URLSearchParams({
+    page: String(page),
+    limit: String(limit),
+  });
+  return requestApiJson<FollowListResponse>(
+    `/api/v1/users/${encodeURIComponent(userId)}/followers?${params.toString()}`,
+    { method: 'GET' },
+    'Gagal memuat daftar pengikut.',
+  );
+}
+
+export async function fetchFollowing(
+  userId: string,
+  page = 1,
+  limit = 20,
+): Promise<FollowListResponse> {
+  const params = new URLSearchParams({
+    page: String(page),
+    limit: String(limit),
+  });
+  return requestApiJson<FollowListResponse>(
+    `/api/v1/users/${encodeURIComponent(userId)}/following?${params.toString()}`,
+    { method: 'GET' },
+    'Gagal memuat daftar diikuti.',
+  );
 }
