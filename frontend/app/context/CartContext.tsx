@@ -40,9 +40,8 @@ export interface AddToCartInput {
 }
 
 /**
- * @deprecated Bentuk lama sebelum #50 (masih dipakai products/[id]/page.tsx dari PR #65).
- * Gunakan `addToCart` untuk kode baru. Field di luar 4 field pertama diabaikan
- * karena harga/toko sekarang dibaca dari server.
+ * @deprecated Bentuk argumen lama (masih dipakai products/[id]/page.tsx).
+ * Semua field diabaikan: item sudah disimpan oleh pemanggil, harga/toko dibaca dari server.
  */
 export interface LegacyAddCartItemInput {
   productId: string;
@@ -69,7 +68,7 @@ interface CartContextValue {
   error: string;
   refreshCart: () => Promise<void>;
   addToCart: (input: AddToCartInput) => Promise<void>;
-  /** @deprecated Alias kompatibilitas untuk `addToCart` (dipakai products/[id]/page.tsx). */
+  /** @deprecated Hanya sinkronisasi state (tanpa POST). Kode baru pakai `addToCart`. */
   addCartItem: (input: LegacyAddCartItemInput) => Promise<void>;
   setItemQuantity: (id: string, quantity: number) => Promise<void>;
   removeCartItem: (id: string) => Promise<void>;
@@ -255,20 +254,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [refreshCart, requireLogin],
   );
 
-  const addCartItem = useCallback(
-    (input: LegacyAddCartItemInput) =>
-      addToCart({
-        productId: input.productId,
-        variantId: input.variantId,
-        quantity: input.quantity,
-        // id post numerik versi lama bukan UUID, backend akan menolaknya
-        sourcePostId:
-          typeof input.sourcePostId === "string"
-            ? input.sourcePostId
-            : undefined,
-      }),
-    [addToCart],
-  );
+  /**
+   * @deprecated Hanya untuk products/[id]/page.tsx. Halaman itu SUDAH melakukan
+   * POST /api/v1/cart/items sendiri, jadi fungsi ini TIDAK boleh mengirim POST lagi
+   * (akan menggandakan jumlah). Ia hanya menyinkronkan state keranjang + badge navbar.
+   * Kode baru: pakai `addToCart`.
+   */
+  const addCartItem = useCallback(async () => {
+    await refreshCart().catch(() => undefined);
+  }, [refreshCart]);
 
   const setItemQuantity = useCallback(
     async (id: string, quantity: number) => {
