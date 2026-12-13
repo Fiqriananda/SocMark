@@ -15,7 +15,6 @@
   flex: 1;
 }
 
-/* ---------- Step indicator ---------- */
 .checkout-header {
   display: flex;
   flex-direction: column;
@@ -565,6 +564,7 @@
   from {
     opacity: 0;
   }
+
   to {
     opacity: 1;
   }
