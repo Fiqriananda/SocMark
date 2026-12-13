@@ -1,32 +1,11 @@
-import {
-  Body,
-  Controller,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiOperation,
-  ApiParam,
-  ApiResponse,
-  ApiTags,
-} from '@nestjs/swagger';
+import { Body, Controller, HttpCode, HttpStatus, Param, Post, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/decorators/active-role.decorator.js';
 import { RbacGuard } from '../common/guards/rbac.guard.js';
 import { CheckoutService } from './checkout.service.js';
+import { CheckoutPreviewDto } from './dto/checkout-preview.dto.js';
 import { CreateCheckoutDto } from './dto/create-checkout.dto.js';
-import { PayCheckoutOrderDto } from './dto/pay-checkout-order.dto.js';
-import { PreviewCheckoutDto } from './dto/preview-checkout.dto.js';
-
-interface AuthenticatedUser {
-  id: string;
-  username: string;
-  roles?: string[];
-}
+import { PayOrderDto } from './dto/pay-order.dto.js';
 
 @ApiTags('Checkout')
 @ApiBearerAuth('JWT-auth')
@@ -37,80 +16,32 @@ export class CheckoutController {
 
   @Post('preview')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'Preview multi-shop checkout breakdown',
-    description:
-      'Calculates subtotal, shipping fee, escrow platform fee, tax, and total grouped by shop from the user cart or explicit items.',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Checkout summary grouped by shop.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Cart is empty or product/variant is unavailable.',
-  })
-  preview(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: PreviewCheckoutDto,
-  ) {
+  @ApiOperation({ summary: 'Preview multi-shop checkout totals grouped by shopId' })
+  @ApiResponse({ status: 200, description: 'Checkout fee breakdown grouped by shop.' })
+  @ApiResponse({ status: 400, description: 'Empty cart, unavailable item, or insufficient stock.' })
+  preview(@CurrentUser() user: { id: string }, @Body() dto: CheckoutPreviewDto) {
     return this.checkoutService.preview(user.id, dto);
   }
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({
-    summary: 'Execute atomic multi-shop checkout and initialize escrow',
-    description:
-      'Atomically validates and decrements variant inventory, splits orders per shop, initializes EscrowTransaction records, and clears checked-out cart items.',
-  })
-  @ApiResponse({
-    status: 201,
-    description: 'Orders and initial escrow transactions created.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Insufficient stock, empty cart, or invalid checkout payload.',
-  })
-  createCheckout(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: CreateCheckoutDto,
-  ) {
-    return this.checkoutService.createCheckout(user.id, dto);
+  @ApiOperation({ summary: 'Create multi-shop checkout orders with escrow transactions' })
+  @ApiResponse({ status: 201, description: 'Orders and escrow transactions created.' })
+  @ApiResponse({ status: 400, description: 'Validation error or insufficient stock (rolled back).' })
+  checkout(@CurrentUser() user: { id: string }, @Body() dto: CreateCheckoutDto) {
+    return this.checkoutService.checkout(user.id, dto);
   }
 
   @Post(':orderId/pay')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'Confirm escrow payment for a pending order',
-    description:
-      'Transitions a pending_payment order to paid and moves its EscrowTransaction to in_escrow with a 48-hour payout release window.',
-  })
-  @ApiParam({ name: 'orderId', description: 'UUID of the order to pay' })
-  @ApiResponse({
-    status: 200,
-    description: 'Payment confirmed and funds secured in escrow.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Order is not in pending_payment status.',
-  })
-  @ApiResponse({
-    status: 403,
-    description: 'Forbidden: Order belongs to another user.',
-  })
-  @ApiResponse({
-    status: 404,
-    description: 'Order not found.',
-  })
-  @ApiResponse({
-    status: 409,
-    description: 'Conflict: Order payment status changed concurrently.',
-  })
+  @ApiParam({ name: 'orderId', description: 'Order UUID or orderNumber (e.g. SOC-2026-4F9A)' })
+  @ApiOperation({ summary: 'Confirm payment and move order funds into escrow' })
+  @ApiResponse({ status: 200, description: 'Order marked paid and escrow set to in_escrow.' })
+  @ApiResponse({ status: 400, description: 'Order is not in pending_payment status.' })
   payOrder(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('orderId', ParseUUIDPipe) orderId: string,
-    @Body() dto: PayCheckoutOrderDto,
+    @CurrentUser() user: { id: string },
+    @Param('orderId') orderId: string,
+    @Body() dto: PayOrderDto,
   ) {
     return this.checkoutService.payOrder(user.id, orderId, dto);
   }

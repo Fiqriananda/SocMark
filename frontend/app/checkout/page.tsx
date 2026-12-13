@@ -185,6 +185,7 @@ export default function CheckoutPage() {
 
   const [preview, setPreview] = useState<CheckoutPreviewResponseDto | null>(null);
   const [loadedPreviewKey, setLoadedPreviewKey] = useState("");
+  const [previewNonce, setPreviewNonce] = useState(0);
   const [errorMessage, setErrorMessage] = useState("");
   const [confirmedOrders, setConfirmedOrders] = useState<CheckoutOrderDto[] | null>(null);
 
@@ -194,7 +195,8 @@ export default function CheckoutPage() {
 
   const isAuthenticated = authStatus === "authenticated";
   const canQueryApi = HAS_API && isAuthenticated;
-  const previewRequestKey = canQueryApi && !confirmedOrders ? `${courier}:${paymentMethod}` : "";
+  const previewRequestKey =
+    canQueryApi && !confirmedOrders ? `${courier}:${paymentMethod}:${previewNonce}` : "";
   const previewLoading =
     authStatus === "loading" ||
     (canQueryApi && !confirmedOrders && loadedPreviewKey !== previewRequestKey);
@@ -652,10 +654,25 @@ export default function CheckoutPage() {
                   </>
                 ) : (
                   <div className="checkout-empty-summary">
-                    <p>No checkout items loaded from your cart.</p>
-                    <Link href="/cart" className="checkout-link-btn">
-                      Return to Cart
-                    </Link>
+                    <p>
+                      {errorMessage
+                        ? "Unable to load checkout summary."
+                        : "No checkout items loaded from your cart."}
+                    </p>
+                    <div style={{ display: "flex", gap: "0.5rem", justifyContent: "center" }}>
+                      {errorMessage && canQueryApi && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => setPreviewNonce((n) => n + 1)}
+                        >
+                          Retry
+                        </button>
+                      )}
+                      <Link href="/cart" className="checkout-link-btn">
+                        Return to Cart
+                      </Link>
+                    </div>
                   </div>
                 )}
 

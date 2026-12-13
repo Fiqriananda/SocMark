@@ -1,47 +1,26 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import {
-  ArrayMaxSize,
-  IsArray,
-  IsIn,
-  IsOptional,
-  IsUUID,
-  ValidateNested,
-} from 'class-validator';
-import {
-  CheckoutItemInputDto,
-  CheckoutShippingAddressDto,
-  type CheckoutCourier,
-  type CheckoutPaymentMethod,
-} from './checkout-shared.dto.js';
+import { ArrayMinSize, IsArray, IsDefined, IsEnum, IsObject, IsOptional, IsUUID, ValidateNested } from 'class-validator';
+import { CheckoutCourier, CheckoutItemInputDto, PaymentMethod, ShippingAddressDto } from './shipping-address.dto.js';
 
 export class CreateCheckoutDto {
-  @ApiProperty({ type: CheckoutShippingAddressDto })
-  @ValidateNested()
-  @Type(() => CheckoutShippingAddressDto)
-  shippingAddress!: CheckoutShippingAddressDto;
+  @ApiProperty({ type: ShippingAddressDto })
+  @IsDefined() @IsObject() @ValidateNested() @Type(() => ShippingAddressDto)
+  shippingAddress!: ShippingAddressDto;
 
-  @ApiProperty({ enum: ['va', 'card', 'wallet'], example: 'va' })
-  @IsIn(['va', 'card', 'wallet'])
-  paymentMethod!: CheckoutPaymentMethod;
+  @ApiProperty({ enum: PaymentMethod, example: PaymentMethod.VA })
+  @IsEnum(PaymentMethod)
+  paymentMethod!: PaymentMethod;
 
-  @ApiPropertyOptional({ enum: ['express', 'standard'], default: 'express' })
-  @IsOptional()
-  @IsIn(['express', 'standard'])
-  courier?: CheckoutCourier;
-
-  @ApiPropertyOptional({ type: [String] })
-  @IsOptional()
-  @IsArray()
-  @ArrayMaxSize(50)
-  @IsUUID('all', { each: true })
-  cartItemIds?: string[];
+  @ApiPropertyOptional({ enum: CheckoutCourier, default: CheckoutCourier.STANDARD })
+  @IsOptional() @IsEnum(CheckoutCourier)
+  courier?: CheckoutCourier = CheckoutCourier.STANDARD;
 
   @ApiPropertyOptional({ type: [CheckoutItemInputDto] })
-  @IsOptional()
-  @IsArray()
-  @ArrayMaxSize(50)
-  @ValidateNested({ each: true })
-  @Type(() => CheckoutItemInputDto)
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => CheckoutItemInputDto)
   items?: CheckoutItemInputDto[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional() @IsArray() @ArrayMinSize(1) @IsUUID(undefined, { each: true })
+  cartItemIds?: string[];
 }

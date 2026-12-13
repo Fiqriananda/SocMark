@@ -1,653 +1,381 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import { randomBytes } from 'node:crypto';
-import {
-  OrderStatus,
-  PaymentStatus,
-  ProductStatus,
-} from '../generated/prisma/enums.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { randomInt, randomUUID } from 'node:crypto';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { isUUID } from 'class-validator';
+import { OrderStatus, PaymentStatus, ProductStatus } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { CheckoutCourier } from './dto/checkout-shared.dto.js';
+import { CheckoutPreviewDto } from './dto/checkout-preview.dto.js';
 import { CreateCheckoutDto } from './dto/create-checkout.dto.js';
-import { PayCheckoutOrderDto } from './dto/pay-checkout-order.dto.js';
-import { PreviewCheckoutDto } from './dto/preview-checkout.dto.js';
+import { PayOrderDto } from './dto/pay-order.dto.js';
+import { CheckoutCourier, CheckoutItemInputDto } from './dto/shipping-address.dto.js';
 
-const COURIER_CONFIG: Record<
-  CheckoutCourier,
-  { label: string; shippingFee: number }
-> = {
-  express: {
-    label: 'Express Escrow Courier (1-2 Days)',
-    shippingFee: 12,
-  },
-  standard: {
-    label: 'Standard Postal Delivery (3-5 Days)',
-    shippingFee: 5,
-  },
+const toCents = (value: number) => Math.round(value * 100);
+const fromCents = (cents: number) => cents / 100;
+
+const PLATFORM_FEE_CENTS = 150;
+const TAX_RATE = 0.1;
+const ESCROW_HOLD_DAYS = 3;
+
+const COURIER_CONFIG: Record<CheckoutCourier, { label: string; feeCents: number }> = {
+  [CheckoutCourier.EXPRESS]: { label: 'Express Escrow Courier (1-2 Days)', feeCents: 1200 },
+  [CheckoutCourier.STANDARD]: { label: 'Standard Postal Delivery (3-5 Days)', feeCents: 500 },
 };
 
-const PLATFORM_FEE_RATE = 0.03;
-const MIN_PLATFORM_FEE = 1.5;
-const ESCROW_AUTO_RELEASE_MS = 48 * 60 * 60 * 1000;
-
-interface ResolvedCheckoutLine {
-  cartItemId: string | null;
-  productId: string;
-  variantId: string | null;
-  shopId: string;
-  shopName: string;
-  shopSlug: string;
-  shopLogoUrl: string | null;
-  itemTitle: string;
-  variantTitle: string | null;
-  unitPrice: number;
-  quantity: number;
-  totalPrice: number;
-  imageUrl: string | null;
-  currency: string;
-}
-
-export interface ShopGroupSummary {
-  shopId: string;
-  shopName: string;
-  shopSlug: string;
-  itemCount: number;
-  subtotal: number;
-  shippingFee: number;
-  platformFee: number;
-  taxAmount: number;
-  totalAmount: number;
-  netSellerPayout: number;
-  items: Array<{
-    productId: string;
-    variantId: string | null;
-    itemTitle: string;
-    variantTitle: string | null;
-    unitPrice: number;
-    quantity: number;
-    totalPrice: number;
-    imageUrl: string | null;
-  }>;
-}
-
-const ORDER_INCLUDE = {
-  shop: {
-    select: {
-      id: true,
-      shopName: true,
-      slug: true,
-      logoUrl: true,
-    },
-  },
+const orderIncludes = {
   items: {
     include: {
       product: {
         select: {
-          images: {
-            select: { imageUrl: true },
-            orderBy: { sortOrder: 'asc' as const },
-            take: 1,
-          },
+          id: true,
+          slug: true,
+          images: { take: 1, orderBy: { sortOrder: 'asc' as const }, select: { imageUrl: true } },
         },
       },
     },
   },
+  shop: { select: { id: true, ownerId: true, shopName: true, slug: true, logoUrl: true } },
   escrowTransaction: true,
-} as const;
+};
 
-function roundMoney(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function generateOrderNumber(): string {
+function generateOrderNumber(usedNumbers: Set<string>): string {
   const year = new Date().getUTCFullYear();
-  const suffix = randomBytes(3).toString('hex').toUpperCase();
-  return `SOC-${year}-${suffix}`;
+  const alphabet = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let suffix = '';
+    for (let i = 0; i < 4; i++) suffix += alphabet[randomInt(0, alphabet.length)];
+    const candidate = `SOC-${year}-${suffix}`;
+    if (!usedNumbers.has(candidate)) {
+      usedNumbers.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `SOC-${year}-${randomUUID().slice(0, 6).toUpperCase()}`;
+  usedNumbers.add(fallback);
+  return fallback;
 }
 
-function generatePaymentRef(paymentMethod: string): string {
-  const suffix = randomBytes(4).toString('hex').toUpperCase();
-  return `ESCROW-${paymentMethod.toUpperCase()}-${Date.now()}-${suffix}`;
+function serializeOrderRecord(order: any, escrowOverride?: any) {
+  const escrow = escrowOverride ?? order.escrowTransaction ?? null;
+  return {
+    id: order.id,
+    orderNumber: order.orderNumber,
+    buyerId: order.buyerId,
+    shopId: order.shopId,
+    status: order.status,
+    subtotal: Number(order.subtotal),
+    shippingFee: Number(order.shippingFee ?? 0),
+    platformFee: Number(order.platformFee ?? 0),
+    taxAmount: Number(order.taxAmount ?? 0),
+    totalAmount: Number(order.totalAmount),
+    shippingAddress: order.shippingAddress,
+    shippingCarrier: order.shippingCarrier ?? null,
+    trackingNumber: order.trackingNumber ?? null,
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    shop: order.shop
+      ? { id: order.shop.id, shopName: order.shop.shopName, slug: order.shop.slug, logoUrl: order.shop.logoUrl ?? null }
+      : null,
+    items: (order.items ?? []).map((item: any) => ({
+      id: item.id,
+      productId: item.productId,
+      variantId: item.variantId ?? null,
+      itemTitle: item.itemTitle,
+      variantTitle: item.variantTitle ?? null,
+      unitPrice: Number(item.unitPrice),
+      quantity: item.quantity,
+      totalPrice: Number(item.totalPrice),
+      imageUrl: item.product?.images?.[0]?.imageUrl ?? null,
+    })),
+    escrowTransaction: escrow
+      ? {
+          id: escrow.id,
+          orderId: escrow.orderId,
+          paymentProcessorRef: escrow.paymentProcessorRef,
+          paymentStatus: escrow.paymentStatus,
+          grossAmount: Number(escrow.grossAmount),
+          netSellerPayout: Number(escrow.netSellerPayout),
+          payoutReleaseDue: escrow.payoutReleaseDue ?? null,
+          releasedAt: escrow.releasedAt ?? null,
+          createdAt: escrow.createdAt,
+        }
+      : null,
+    escrowStatus: escrow?.paymentStatus ?? null,
+  };
 }
 
 @Injectable()
 export class CheckoutService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async preview(userId: string, dto: PreviewCheckoutDto) {
-    const courier: CheckoutCourier = dto.courier ?? 'express';
-    const resolved = await this.resolveCheckoutLines(userId, dto);
-    const shops = this.groupByShop(resolved.lines, courier);
+  async preview(userId: string, dto: CheckoutPreviewDto) {
+    const courier = dto.courier ?? CheckoutCourier.STANDARD;
+    const prepared = await this.prepareCheckout(this.prisma, userId, { courier, items: dto.items, cartItemIds: dto.cartItemIds });
 
-    const summary = shops.reduce(
-      (acc, shop) => ({
-        subtotal: roundMoney(acc.subtotal + shop.subtotal),
-        shippingFee: roundMoney(acc.shippingFee + shop.shippingFee),
-        platformFee: roundMoney(acc.platformFee + shop.platformFee),
-        taxAmount: roundMoney(acc.taxAmount + shop.taxAmount),
-        totalAmount: roundMoney(acc.totalAmount + shop.totalAmount),
-      }),
-      {
-        subtotal: 0,
-        shippingFee: 0,
-        platformFee: 0,
-        taxAmount: 0,
-        totalAmount: 0,
-      },
-    );
+    const sum = (pick: (g: (typeof prepared.groups)[number]) => number) =>
+      prepared.groups.reduce((acc, g) => acc + pick(g), 0);
 
     return {
-      courier,
-      courierLabel: COURIER_CONFIG[courier].label,
+      courier: prepared.courier,
+      courierLabel: prepared.courierLabel,
       paymentMethod: dto.paymentMethod ?? null,
-      currency: resolved.lines[0]?.currency ?? 'USD',
-      shopCount: shops.length,
-      itemCount: resolved.lines.reduce((sum, item) => sum + item.quantity, 0),
-      shops,
-      summary,
+      currency: 'USD',
+      shopCount: prepared.groups.length,
+      itemCount: sum((g) => g.itemCount),
+      shops: prepared.groups.map((g) => ({
+        shopId: g.shopId,
+        shopName: g.shopName,
+        shopSlug: g.shopSlug,
+        itemCount: g.itemCount,
+        subtotal: fromCents(g.subtotalCents),
+        shippingFee: fromCents(g.shippingFeeCents),
+        platformFee: fromCents(g.platformFeeCents),
+        taxAmount: fromCents(g.taxAmountCents),
+        totalAmount: fromCents(g.totalAmountCents),
+        netSellerPayout: fromCents(g.netSellerPayoutCents),
+        items: g.items.map((i) => ({
+          productId: i.productId,
+          variantId: i.variantId,
+          itemTitle: i.itemTitle,
+          variantTitle: i.variantTitle,
+          unitPrice: fromCents(i.unitPriceCents),
+          quantity: i.quantity,
+          totalPrice: fromCents(i.totalPriceCents),
+          imageUrl: i.imageUrl,
+        })),
+      })),
+      summary: {
+        subtotal: fromCents(sum((g) => g.subtotalCents)),
+        shippingFee: fromCents(sum((g) => g.shippingFeeCents)),
+        platformFee: fromCents(sum((g) => g.platformFeeCents)),
+        taxAmount: fromCents(sum((g) => g.taxAmountCents)),
+        totalAmount: fromCents(sum((g) => g.totalAmountCents)),
+      },
     };
   }
 
-  async createCheckout(userId: string, dto: CreateCheckoutDto) {
-    const courier: CheckoutCourier = dto.courier ?? 'express';
-    const resolved = await this.resolveCheckoutLines(userId, dto);
-    const shops = this.groupByShop(resolved.lines, courier);
+  async checkout(userId: string, dto: CreateCheckoutDto) {
+    const courier = dto.courier ?? CheckoutCourier.STANDARD;
+    const shippingAddress = Object.fromEntries(
+      Object.entries(dto.shippingAddress).filter(([, v]) => v !== undefined),
+    );
 
-    const shippingAddressJson: Prisma.InputJsonValue = {
-      name: dto.shippingAddress.name.trim(),
-      phone: dto.shippingAddress.phone.trim(),
-      full: dto.shippingAddress.full.trim(),
-      ...(dto.shippingAddress.city
-        ? { city: dto.shippingAddress.city.trim() }
-        : {}),
-      ...(dto.shippingAddress.postalCode
-        ? { postalCode: dto.shippingAddress.postalCode.trim() }
-        : {}),
-      ...(dto.shippingAddress.country
-        ? { country: dto.shippingAddress.country.trim() }
-        : {}),
-      ...(dto.shippingAddress.notes
-        ? { notes: dto.shippingAddress.notes.trim() }
-        : {}),
-    };
+    return this.prisma.$transaction(async (tx) => {
+      const prepared = await this.prepareCheckout(tx, userId, { courier, items: dto.items, cartItemIds: dto.cartItemIds });
 
-    const createdOrders = await this.prisma.$transaction(async (tx) => {
-      for (const line of resolved.lines) {
-        if (!line.variantId) continue;
+      for (const demand of prepared.variantDemands) {
         const decremented = await tx.productVariant.updateMany({
-          where: {
-            id: line.variantId,
-            productId: line.productId,
-            isActive: true,
-            inventoryQuantity: { gte: line.quantity },
-          },
-          data: {
-            inventoryQuantity: { decrement: line.quantity },
-          },
+          where: { id: demand.variantId, inventoryQuantity: { gte: demand.requested } },
+          data: { inventoryQuantity: { decrement: demand.requested } },
         });
-
         if (decremented.count === 0) {
-          throw new BadRequestException(
-            `Insufficient stock for "${line.itemTitle}"${line.variantTitle ? ` (${line.variantTitle})` : ''}.`,
-          );
+          throw new BadRequestException(`Insufficient stock for ${demand.label}. Available: ${demand.available}, requested: ${demand.requested}`);
         }
       }
 
-      const persistedOrders = [];
+      const usedOrderNumbers = new Set<string>();
+      const orders: ReturnType<typeof serializeOrderRecord>[] = [];
+      let grandTotalCents = 0;
 
-      for (const shop of shops) {
-        const orderNumber = generateOrderNumber();
-        const paymentProcessorRef = generatePaymentRef(dto.paymentMethod);
+      for (const group of prepared.groups) {
+        const totalAmount = fromCents(group.totalAmountCents);
+        grandTotalCents += group.totalAmountCents;
 
         const order = await tx.order.create({
           data: {
-            orderNumber,
+            orderNumber: generateOrderNumber(usedOrderNumbers),
             buyerId: userId,
-            shopId: shop.shopId,
+            shopId: group.shopId,
             status: OrderStatus.pending_payment,
-            subtotal: shop.subtotal,
-            shippingFee: shop.shippingFee,
-            platformFee: shop.platformFee,
-            taxAmount: shop.taxAmount,
-            totalAmount: shop.totalAmount,
-            shippingAddress: shippingAddressJson,
-            shippingCarrier: COURIER_CONFIG[courier].label,
+            subtotal: fromCents(group.subtotalCents),
+            shippingFee: fromCents(group.shippingFeeCents),
+            platformFee: fromCents(group.platformFeeCents),
+            taxAmount: fromCents(group.taxAmountCents),
+            totalAmount,
+            shippingAddress,
+            shippingCarrier: prepared.courierLabel,
             items: {
-              create: shop.items.map((item) => ({
+              create: group.items.map((item) => ({
                 productId: item.productId,
                 variantId: item.variantId,
                 itemTitle: item.itemTitle,
                 variantTitle: item.variantTitle,
-                unitPrice: item.unitPrice,
+                unitPrice: fromCents(item.unitPriceCents),
                 quantity: item.quantity,
-                totalPrice: item.totalPrice,
+                totalPrice: fromCents(item.totalPriceCents),
               })),
             },
-            escrowTransaction: {
-              create: {
-                paymentProcessorRef,
-                paymentStatus: PaymentStatus.initiated,
-                grossAmount: shop.totalAmount,
-                netSellerPayout: shop.netSellerPayout,
-              },
-            },
           },
-          include: ORDER_INCLUDE,
+          include: orderIncludes,
         });
 
-        persistedOrders.push(order);
-      }
-
-      if (resolved.cartItemIdsToClear.length > 0) {
-        await tx.cartItem.deleteMany({
-          where: {
-            userId,
-            id: { in: resolved.cartItemIdsToClear },
+        const escrow = await tx.escrowTransaction.create({
+          data: {
+            orderId: order.id,
+            paymentProcessorRef: `esc_${dto.paymentMethod}_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            paymentStatus: PaymentStatus.initiated,
+            grossAmount: totalAmount,
+            netSellerPayout: fromCents(group.netSellerPayoutCents),
           },
         });
+
+        orders.push(serializeOrderRecord(order, escrow));
       }
 
-      return persistedOrders;
+      if (prepared.cartItemIdsToClear.length > 0) {
+        await tx.cartItem.deleteMany({ where: { userId, id: { in: prepared.cartItemIdsToClear } } });
+      } else if (prepared.explicitPairsToClear.length > 0) {
+        await tx.cartItem.deleteMany({ where: { userId, OR: prepared.explicitPairsToClear } });
+      }
+
+      return { orderCount: orders.length, paymentMethod: dto.paymentMethod, courier: prepared.courier, totalAmount: fromCents(grandTotalCents), orders };
     });
-
-    const serializedOrders = createdOrders.map((order) =>
-      this.serializeOrder(order),
-    );
-    const totalAmount = roundMoney(
-      serializedOrders.reduce((sum, order) => sum + order.totalAmount, 0),
-    );
-
-    return {
-      orderCount: serializedOrders.length,
-      paymentMethod: dto.paymentMethod,
-      courier,
-      totalAmount,
-      orders: serializedOrders,
-    };
   }
 
-  async payOrder(userId: string, orderId: string, dto: PayCheckoutOrderDto) {
+  async payOrder(userId: string, orderId: string, dto: PayOrderDto = {}) {
     const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      include: ORDER_INCLUDE,
+      where: isUUID(orderId) ? { id: orderId } : { orderNumber: orderId },
+      include: orderIncludes,
     });
-
-    if (!order) {
-      throw new NotFoundException('Order not found.');
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.buyerId !== userId) throw new ForbiddenException('Only the order buyer can pay for this order');
+    if (order.status !== OrderStatus.pending_payment) throw new BadRequestException(`Cannot pay order in "${order.status}" status`);
+    if (order.escrowTransaction && order.escrowTransaction.paymentStatus !== PaymentStatus.initiated) {
+      throw new BadRequestException(`Escrow transaction cannot be confirmed in "${order.escrowTransaction.paymentStatus}" status`);
     }
 
-    if (order.buyerId !== userId) {
-      throw new ForbiddenException('You are not allowed to pay for this order.');
-    }
+    const payoutReleaseDue = new Date(Date.now() + ESCROW_HOLD_DAYS * 24 * 60 * 60 * 1000);
 
-    if (order.status !== OrderStatus.pending_payment) {
-      throw new BadRequestException(
-        `Order cannot be paid from status "${order.status}".`,
-      );
-    }
-
-    const payoutReleaseDue = new Date(Date.now() + ESCROW_AUTO_RELEASE_MS);
-
-    const updatedOrder = await this.prisma.$transaction(async (tx) => {
-      const transitioned = await tx.order.updateMany({
-        where: {
-          id: orderId,
-          buyerId: userId,
-          status: OrderStatus.pending_payment,
-        },
-        data: {
-          status: OrderStatus.paid,
-        },
-      });
-
-      if (transitioned.count === 0) {
-        throw new ConflictException(
-          'Order payment status has already changed.',
-        );
-      }
-
-      const processorRef =
-        dto.paymentProcessorRef?.trim() ||
-        order.escrowTransaction?.paymentProcessorRef ||
-        generatePaymentRef(dto.paymentMethod ?? 'va');
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.order.updateMany({ where: { id: order.id, status: OrderStatus.pending_payment }, data: { status: OrderStatus.paid } });
+      if (result.count === 0) throw new ConflictException('Order status has changed and can no longer be paid');
 
       if (order.escrowTransaction) {
         await tx.escrowTransaction.update({
-          where: { orderId },
-          data: {
-            paymentStatus: PaymentStatus.in_escrow,
-            paymentProcessorRef: processorRef,
-            payoutReleaseDue,
-          },
+          where: { orderId: order.id },
+          data: { paymentStatus: PaymentStatus.in_escrow, payoutReleaseDue, ...(dto.paymentProcessorRef ? { paymentProcessorRef: dto.paymentProcessorRef } : {}) },
         });
       } else {
-        const netSellerPayout = roundMoney(
-          Math.max(0, Number(order.subtotal) - Number(order.platformFee ?? 0)),
-        );
         await tx.escrowTransaction.create({
           data: {
-            orderId,
-            paymentProcessorRef: processorRef,
+            orderId: order.id,
+            paymentProcessorRef: dto.paymentProcessorRef || `esc_${dto.paymentMethod ?? 'va'}_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
             paymentStatus: PaymentStatus.in_escrow,
             grossAmount: Number(order.totalAmount),
-            netSellerPayout,
+            netSellerPayout: fromCents(toCents(Number(order.subtotal)) + toCents(Number(order.shippingFee ?? 0))),
             payoutReleaseDue,
           },
         });
       }
 
-      return tx.order.findUniqueOrThrow({
-        where: { id: orderId },
-        include: ORDER_INCLUDE,
-      });
+      return tx.order.findUniqueOrThrow({ where: { id: order.id }, include: orderIncludes });
     });
 
-    return this.serializeOrder(updatedOrder);
+    return serializeOrderRecord(updated);
   }
 
-  private async resolveCheckoutLines(
+  private async prepareCheckout(
+    db: Pick<PrismaService, 'cartItem' | 'product'>,
     userId: string,
-    dto: Pick<PreviewCheckoutDto, 'cartItemIds' | 'items'>,
-  ): Promise<{ lines: ResolvedCheckoutLine[]; cartItemIdsToClear: string[] }> {
-    if (dto.items && dto.items.length > 0) {
-      const productIds = [...new Set(dto.items.map((item) => item.productId))];
-      const products = await this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        include: {
-          shop: {
-            select: { id: true, shopName: true, slug: true, logoUrl: true },
-          },
-          images: {
-            select: { imageUrl: true },
-            orderBy: { sortOrder: 'asc' },
-            take: 1,
-          },
-          variants: true,
-        },
-      });
+    options: { courier: CheckoutCourier; items?: CheckoutItemInputDto[]; cartItemIds?: string[] },
+  ) {
+    const courierConfig = COURIER_CONFIG[options.courier];
+    const { lines, cartItemIdsToClear, explicitPairsToClear } = await this.loadNormalizedLines(db, userId, options);
 
-      const productMap = new Map(products.map((product) => [product.id, product]));
-      const lines: ResolvedCheckoutLine[] = [];
+    const shopMap = new Map<string, {
+      shopId: string; shopName: string; shopSlug: string; itemCount: number; subtotalCents: number;
+      shippingFeeCents: number; platformFeeCents: number;
+      items: Array<{ productId: string; variantId: string | null; itemTitle: string; variantTitle: string | null; unitPriceCents: number; quantity: number; totalPriceCents: number; imageUrl: string | null }>;
+    }>();
+    const variantDemandMap = new Map<string, { variantId: string; label: string; available: number; requested: number }>();
 
-      for (const requested of dto.items) {
-        const product = productMap.get(requested.productId);
-        if (!product || product.status !== ProductStatus.active) {
-          throw new BadRequestException(
-            'One or more requested products are unavailable.',
-          );
+    for (const { product, variant, quantity } of lines) {
+      if (product.status !== ProductStatus.active) {
+        throw new BadRequestException(`Product "${product.title}" is not active and cannot be checked out`);
+      }
+      if (variant) {
+        if (variant.isActive === false) throw new BadRequestException(`Variant "${variant.variantName}" for "${product.title}" is no longer available`);
+        const requested = (variantDemandMap.get(variant.id)?.requested ?? 0) + quantity;
+        if (variant.inventoryQuantity < requested) {
+          throw new BadRequestException(`Insufficient stock for "${product.title}" (${variant.variantName}). Available: ${variant.inventoryQuantity}, requested: ${requested}`);
         }
-
-        const variant = requested.variantId
-          ? product.variants.find(
-              (v) => v.id === requested.variantId && v.isActive !== false,
-            )
-          : null;
-
-        if (requested.variantId && !variant) {
-          throw new BadRequestException(
-            `Selected variant for "${product.title}" is invalid or inactive.`,
-          );
-        }
-
-        if (variant && variant.inventoryQuantity < requested.quantity) {
-          throw new BadRequestException(
-            `Insufficient stock for "${product.title}" (${variant.variantName}).`,
-          );
-        }
-
-        const unitPrice = roundMoney(
-          Number(product.basePrice) + Number(variant?.priceAdjustment ?? 0),
-        );
-
-        lines.push({
-          cartItemId: null,
-          productId: product.id,
-          variantId: variant?.id ?? null,
-          shopId: product.shop.id,
-          shopName: product.shop.shopName,
-          shopSlug: product.shop.slug,
-          shopLogoUrl: product.shop.logoUrl,
-          itemTitle: product.title,
-          variantTitle: variant?.variantName ?? null,
-          unitPrice,
-          quantity: requested.quantity,
-          totalPrice: roundMoney(unitPrice * requested.quantity),
-          imageUrl: product.images[0]?.imageUrl ?? null,
-          currency: product.currency ?? 'USD',
-        });
+        variantDemandMap.set(variant.id, { variantId: variant.id, label: `"${product.title}" (${variant.variantName})`, available: variant.inventoryQuantity, requested });
       }
 
-      return { lines, cartItemIdsToClear: [] };
+      const unitPriceCents = toCents(Number(product.basePrice) + Number(variant?.priceAdjustment ?? 0));
+      const totalPriceCents = unitPriceCents * quantity;
+      const shopId = product.shop?.id ?? product.shopId;
+      let group = shopMap.get(shopId);
+      if (!group) {
+        group = {
+          shopId, shopName: product.shop?.shopName ?? 'SocMark Store', shopSlug: product.shop?.slug ?? 'socmark-store',
+          itemCount: 0, subtotalCents: 0, shippingFeeCents: courierConfig.feeCents, platformFeeCents: PLATFORM_FEE_CENTS, items: [],
+        };
+        shopMap.set(shopId, group);
+      }
+      group.itemCount += quantity;
+      group.subtotalCents += totalPriceCents;
+      group.items.push({
+        productId: product.id, variantId: variant?.id ?? null, itemTitle: product.title, variantTitle: variant?.variantName ?? null,
+        unitPriceCents, quantity, totalPriceCents, imageUrl: product.images?.[0]?.imageUrl ?? null,
+      });
     }
 
-    const cartItems = await this.prisma.cartItem.findMany({
-      where: {
-        userId,
-        ...(dto.cartItemIds && dto.cartItemIds.length > 0
-          ? { id: { in: dto.cartItemIds } }
-          : {}),
-      },
+    const groups = Array.from(shopMap.values()).map((g) => {
+      const taxAmountCents = Math.round(g.subtotalCents * TAX_RATE);
+      const netSellerPayoutCents = g.subtotalCents + g.shippingFeeCents;
+      return { ...g, taxAmountCents, totalAmountCents: netSellerPayoutCents + g.platformFeeCents + taxAmountCents, netSellerPayoutCents };
+    });
+
+    return { courier: options.courier, courierLabel: courierConfig.label, groups, variantDemands: Array.from(variantDemandMap.values()), cartItemIdsToClear, explicitPairsToClear };
+  }
+
+  private async loadNormalizedLines(
+    db: Pick<PrismaService, 'cartItem' | 'product'>,
+    userId: string,
+    options: { items?: CheckoutItemInputDto[]; cartItemIds?: string[] },
+  ) {
+    if (options.items?.length) {
+      const merged = new Map<string, { productId: string; variantId: string | null; quantity: number }>();
+      for (const item of options.items) {
+        const variantId = item.variantId ?? null;
+        const key = `${item.productId}:${variantId ?? 'none'}`;
+        const existing = merged.get(key);
+        if (existing) existing.quantity += item.quantity;
+        else merged.set(key, { productId: item.productId, variantId, quantity: item.quantity });
+      }
+      const pairs = Array.from(merged.values());
+      const products = await db.product.findMany({
+        where: { id: { in: Array.from(new Set(pairs.map((i) => i.productId))) } },
+        include: { shop: { select: { id: true, shopName: true, slug: true } }, images: { take: 1, orderBy: { sortOrder: 'asc' }, select: { imageUrl: true } }, variants: true },
+      });
+      const productById = new Map(products.map((p) => [p.id, p]));
+      const lines = pairs.map((item) => {
+        const product = productById.get(item.productId);
+        if (!product) throw new NotFoundException(`Product ${item.productId} not found`);
+        const variant = item.variantId ? (product.variants ?? []).find((v: any) => v.id === item.variantId) : null;
+        if (item.variantId && !variant) throw new BadRequestException(`Invalid variant ${item.variantId} for product "${product.title}"`);
+        return { product, variant, quantity: item.quantity };
+      });
+      return { lines, cartItemIdsToClear: [] as string[], explicitPairsToClear: pairs.map((i) => ({ productId: i.productId, variantId: i.variantId })) };
+    }
+
+    const cartItems = await db.cartItem.findMany({
+      where: options.cartItemIds?.length ? { userId, id: { in: options.cartItemIds } } : { userId },
       include: {
-        product: {
-          include: {
-            shop: {
-              select: { id: true, shopName: true, slug: true, logoUrl: true },
-            },
-            images: {
-              select: { imageUrl: true },
-              orderBy: { sortOrder: 'asc' },
-              take: 1,
-            },
-          },
-        },
+        product: { include: { shop: { select: { id: true, shopName: true, slug: true } }, images: { take: 1, orderBy: { sortOrder: 'asc' }, select: { imageUrl: true } } } },
         variant: true,
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { createdAt: 'desc' },
     });
 
-    if (cartItems.length === 0) {
-      throw new BadRequestException('Your shopping cart is empty.');
+    if (cartItems.length === 0) throw new BadRequestException(options.cartItemIds?.length ? 'Selected cart items were not found' : 'Cart is empty');
+    if (options.cartItemIds?.length && cartItems.length !== new Set(options.cartItemIds).size) {
+      throw new BadRequestException('One or more selected cart items were not found');
     }
 
-    const lines: ResolvedCheckoutLine[] = [];
-    const cartItemIdsToClear: string[] = [];
-
-    for (const item of cartItems) {
-      if (item.product.status !== ProductStatus.active) {
-        throw new BadRequestException(
-          `Product "${item.product.title}" is no longer active.`,
-        );
-      }
-
-      if (item.variant) {
-        if (item.variant.isActive === false) {
-          throw new BadRequestException(
-            `Variant "${item.variant.variantName}" for "${item.product.title}" is no longer active.`,
-          );
-        }
-        if (item.variant.inventoryQuantity < item.quantity) {
-          throw new BadRequestException(
-            `Insufficient stock for "${item.product.title}" (${item.variant.variantName}).`,
-          );
-        }
-      }
-
-      const unitPrice = roundMoney(
-        Number(item.product.basePrice) +
-          Number(item.variant?.priceAdjustment ?? 0),
-      );
-
-      lines.push({
-        cartItemId: item.id,
-        productId: item.productId,
-        variantId: item.variantId,
-        shopId: item.product.shop.id,
-        shopName: item.product.shop.shopName,
-        shopSlug: item.product.shop.slug,
-        shopLogoUrl: item.product.shop.logoUrl,
-        itemTitle: item.product.title,
-        variantTitle: item.variant?.variantName ?? null,
-        unitPrice,
-        quantity: item.quantity,
-        totalPrice: roundMoney(unitPrice * item.quantity),
-        imageUrl: item.product.images[0]?.imageUrl ?? null,
-        currency: item.product.currency ?? 'USD',
-      });
-      cartItemIdsToClear.push(item.id);
-    }
-
-    return { lines, cartItemIdsToClear };
-  }
-
-  private groupByShop(
-    lines: ResolvedCheckoutLine[],
-    courier: CheckoutCourier,
-  ): ShopGroupSummary[] {
-    const grouped = new Map<string, ResolvedCheckoutLine[]>();
-    for (const line of lines) {
-      const list = grouped.get(line.shopId) ?? [];
-      list.push(line);
-      grouped.set(line.shopId, list);
-    }
-
-    const perShopShipping = COURIER_CONFIG[courier].shippingFee;
-    const shops: ShopGroupSummary[] = [];
-
-    for (const [shopId, shopLines] of grouped.entries()) {
-      const subtotal = roundMoney(
-        shopLines.reduce((sum, item) => sum + item.totalPrice, 0),
-      );
-      const platformFee = roundMoney(
-        Math.max(MIN_PLATFORM_FEE, subtotal * PLATFORM_FEE_RATE),
-      );
-      const taxAmount = 0;
-      const totalAmount = roundMoney(
-        subtotal + perShopShipping + platformFee + taxAmount,
-      );
-      const netSellerPayout = roundMoney(Math.max(0, subtotal - platformFee));
-
-      shops.push({
-        shopId,
-        shopName: shopLines[0].shopName,
-        shopSlug: shopLines[0].shopSlug,
-        itemCount: shopLines.reduce((sum, item) => sum + item.quantity, 0),
-        subtotal,
-        shippingFee: perShopShipping,
-        platformFee,
-        taxAmount,
-        totalAmount,
-        netSellerPayout,
-        items: shopLines.map((line) => ({
-          productId: line.productId,
-          variantId: line.variantId,
-          itemTitle: line.itemTitle,
-          variantTitle: line.variantTitle,
-          unitPrice: line.unitPrice,
-          quantity: line.quantity,
-          totalPrice: line.totalPrice,
-          imageUrl: line.imageUrl,
-        })),
-      });
-    }
-
-    return shops;
-  }
-
-  private serializeOrder(order: {
-    id: string;
-    orderNumber: string;
-    buyerId: string;
-    shopId: string;
-    status: string;
-    subtotal: unknown;
-    shippingFee: unknown;
-    platformFee: unknown;
-    taxAmount: unknown;
-    totalAmount: unknown;
-    shippingAddress: unknown;
-    shippingCarrier: string | null;
-    trackingNumber: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-    shop: {
-      id: string;
-      shopName: string;
-      slug: string;
-      logoUrl: string | null;
-    } | null;
-    items: Array<{
-      id: string;
-      productId: string;
-      variantId: string | null;
-      itemTitle: string;
-      variantTitle: string | null;
-      unitPrice: unknown;
-      quantity: number;
-      totalPrice: unknown;
-      product?: { images?: Array<{ imageUrl: string }> } | null;
-    }>;
-    escrowTransaction: {
-      id: string;
-      orderId: string;
-      paymentProcessorRef: string;
-      paymentStatus: string;
-      grossAmount: unknown;
-      netSellerPayout: unknown;
-      payoutReleaseDue: Date | null;
-      releasedAt: Date | null;
-      createdAt: Date;
-    } | null;
-  }) {
     return {
-      id: order.id,
-      orderNumber: order.orderNumber,
-      buyerId: order.buyerId,
-      shopId: order.shopId,
-      status: order.status,
-      subtotal: Number(order.subtotal),
-      shippingFee: Number(order.shippingFee ?? 0),
-      platformFee: Number(order.platformFee ?? 0),
-      taxAmount: Number(order.taxAmount ?? 0),
-      totalAmount: Number(order.totalAmount),
-      shippingAddress: order.shippingAddress,
-      shippingCarrier: order.shippingCarrier,
-      trackingNumber: order.trackingNumber,
-      createdAt: order.createdAt.toISOString(),
-      updatedAt: order.updatedAt.toISOString(),
-      shop: order.shop,
-      items: order.items.map((item) => ({
-        id: item.id,
-        productId: item.productId,
-        variantId: item.variantId,
-        itemTitle: item.itemTitle,
-        variantTitle: item.variantTitle,
-        unitPrice: Number(item.unitPrice),
-        quantity: item.quantity,
-        totalPrice: Number(item.totalPrice),
-        imageUrl: item.product?.images?.[0]?.imageUrl ?? null,
-      })),
-      escrowTransaction: order.escrowTransaction
-        ? {
-            id: order.escrowTransaction.id,
-            orderId: order.escrowTransaction.orderId,
-            paymentProcessorRef: order.escrowTransaction.paymentProcessorRef,
-            paymentStatus: order.escrowTransaction.paymentStatus,
-            grossAmount: Number(order.escrowTransaction.grossAmount),
-            netSellerPayout: Number(order.escrowTransaction.netSellerPayout),
-            payoutReleaseDue:
-              order.escrowTransaction.payoutReleaseDue?.toISOString() ?? null,
-            releasedAt:
-              order.escrowTransaction.releasedAt?.toISOString() ?? null,
-            createdAt: order.escrowTransaction.createdAt.toISOString(),
-          }
-        : null,
-      escrowStatus: order.escrowTransaction?.paymentStatus ?? null,
+      lines: cartItems.map((ci) => ({ product: ci.product, variant: ci.variant, quantity: ci.quantity })),
+      cartItemIdsToClear: cartItems.map((ci) => ci.id),
+      explicitPairsToClear: [] as Array<{ productId: string; variantId: string | null }>,
     };
   }
 }
