@@ -18,7 +18,7 @@ export class FeedController {
 
   @Get()
   @UseGuards(OptionalAuthGuard)
-  @Header('Cache-Control', 'public, max-age=15, stale-while-revalidate=30')
+  @Header('Cache-Control', 'private, max-age=15')
   @ApiOperation({
     summary: 'Get paginated shoppable reels video feed',
     description:
