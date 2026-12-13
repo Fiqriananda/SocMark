@@ -39,6 +39,27 @@ export interface AddToCartInput {
   sourcePostId?: string;
 }
 
+/**
+ * @deprecated Bentuk lama sebelum #50 (masih dipakai products/[id]/page.tsx dari PR #65).
+ * Gunakan `addToCart` untuk kode baru. Field di luar 4 field pertama diabaikan
+ * karena harga/toko sekarang dibaca dari server.
+ */
+export interface LegacyAddCartItemInput {
+  productId: string;
+  variantId?: string;
+  quantity?: number;
+  sourcePostId?: string | number;
+  id?: string;
+  title?: string;
+  unitPrice?: number;
+  image?: string;
+  shopId?: string;
+  shopName?: string;
+  officialStore?: boolean;
+  variant?: string;
+  sourceCreator?: string;
+}
+
 interface CartContextValue {
   /** True once the first cart sync finished (or the visitor is a guest). */
   hydrated: boolean;
@@ -48,6 +69,8 @@ interface CartContextValue {
   error: string;
   refreshCart: () => Promise<void>;
   addToCart: (input: AddToCartInput) => Promise<void>;
+  /** @deprecated Alias kompatibilitas untuk `addToCart` (dipakai products/[id]/page.tsx). */
+  addCartItem: (input: LegacyAddCartItemInput) => Promise<void>;
   setItemQuantity: (id: string, quantity: number) => Promise<void>;
   removeCartItem: (id: string) => Promise<void>;
   clearCart: () => Promise<void>;
@@ -232,6 +255,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [refreshCart, requireLogin],
   );
 
+  const addCartItem = useCallback(
+    (input: LegacyAddCartItemInput) =>
+      addToCart({
+        productId: input.productId,
+        variantId: input.variantId,
+        quantity: input.quantity,
+        // id post numerik versi lama bukan UUID, backend akan menolaknya
+        sourcePostId:
+          typeof input.sourcePostId === "string"
+            ? input.sourcePostId
+            : undefined,
+      }),
+    [addToCart],
+  );
+
   const setItemQuantity = useCallback(
     async (id: string, quantity: number) => {
       if (!Number.isInteger(quantity) || quantity < 1) {
@@ -297,6 +335,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       error,
       refreshCart,
       addToCart,
+      addCartItem,
       setItemQuantity,
       removeCartItem,
       clearCart,
@@ -308,6 +347,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       error,
       refreshCart,
       addToCart,
+      addCartItem,
       setItemQuantity,
       removeCartItem,
       clearCart,
