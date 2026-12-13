@@ -14,6 +14,7 @@ export class ListOrdersDto {
   status?: OrderStatus;
 
   @ApiPropertyOptional({
+    type: Number,
     default: 1,
     minimum: 1,
     description: 'Page number (1-indexed)',
@@ -22,9 +23,10 @@ export class ListOrdersDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  page = 1;
+  page: number = 1;
 
   @ApiPropertyOptional({
+    type: Number,
     default: 20,
     minimum: 1,
     maximum: 100,
@@ -35,5 +37,5 @@ export class ListOrdersDto {
   @IsInt()
   @Min(1)
   @Max(100)
-  limit = 20;
+  limit: number = 20;
 }
