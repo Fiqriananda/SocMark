@@ -24,9 +24,12 @@ describe('ChatService', () => {
       count: ReturnType<typeof vi.fn>;
       findMany: ReturnType<typeof vi.fn>;
       findUnique: ReturnType<typeof vi.fn>;
+      findUniqueOrThrow: ReturnType<typeof vi.fn>;
       create: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
+      updateMany: ReturnType<typeof vi.fn>;
     };
+    $transaction: ReturnType<typeof vi.fn>;
   };
 
   const userA = {
@@ -65,10 +68,16 @@ describe('ChatService', () => {
         count: vi.fn(),
         findMany: vi.fn(),
         findUnique: vi.fn(),
+        findUniqueOrThrow: vi.fn(),
         create: vi.fn(),
         update: vi.fn(),
+        updateMany: vi.fn(),
       },
+      $transaction: vi.fn(),
     };
+    prisma.$transaction.mockImplementation(
+      async (cb: (tx: typeof prisma) => Promise<unknown>) => cb(prisma),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -245,6 +254,32 @@ describe('ChatService', () => {
       );
       expect(res.partner).toEqual(userA);
     });
+
+    it('recovers from P2002 unique-constraint race by returning the existing conversation', async () => {
+      const now = new Date();
+      prisma.user.findUnique.mockResolvedValue(userB);
+      prisma.conversation.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: conversationId,
+          participantOne: userA.id,
+          participantTwo: userB.id,
+          associatedProductId: null,
+          updatedAt: now,
+          userOne: userA,
+          userTwo: userB,
+          product: null,
+          messages: [],
+        });
+      prisma.conversation.create.mockRejectedValue({ code: 'P2002' });
+
+      const res = await service.createOrGetConversation(userA.id, {
+        recipientId: userB.id,
+      });
+
+      expect(res.id).toBe(conversationId);
+      expect(res.partner).toEqual(userB);
+    });
   });
 
   describe('getMessages', () => {
@@ -417,6 +452,17 @@ describe('ChatService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
+    it('throws ForbiddenException when a non-participant tries to respond to a non-offer message (no UUID probing leak)', async () => {
+      prisma.message.findUnique.mockResolvedValue({
+        ...baseOfferMessage,
+        isOffer: false,
+      });
+
+      await expect(
+        service.respondToOffer(outsiderId, messageId, { action: 'accept' }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
     it('throws BadRequestException when message is not an offer', async () => {
       prisma.message.findUnique.mockResolvedValue({
         ...baseOfferMessage,
@@ -439,45 +485,56 @@ describe('ChatService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('allows offer recipient to accept a pending offer', async () => {
+    it('throws BadRequestException when concurrent request wins the atomic updateMany race', async () => {
       prisma.message.findUnique.mockResolvedValue(baseOfferMessage);
-      prisma.message.update.mockResolvedValue({
+      prisma.message.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.respondToOffer(userB.id, messageId, { action: 'accept' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.conversation.update).not.toHaveBeenCalled();
+    });
+
+    it('allows offer recipient to accept a pending offer atomically inside a transaction', async () => {
+      prisma.message.findUnique.mockResolvedValue(baseOfferMessage);
+      prisma.message.updateMany.mockResolvedValue({ count: 1 });
+      prisma.conversation.update.mockResolvedValue({});
+      prisma.message.findUniqueOrThrow.mockResolvedValue({
         ...baseOfferMessage,
         offerStatus: OfferStatus.accepted,
       });
-      prisma.conversation.update.mockResolvedValue({});
 
       const result = await service.respondToOffer(userB.id, messageId, {
         action: 'accept',
       });
 
-      expect(prisma.message.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: messageId },
-          data: { offerStatus: OfferStatus.accepted },
-        }),
-      );
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.message.updateMany).toHaveBeenCalledWith({
+        where: { id: messageId, offerStatus: OfferStatus.pending },
+        data: { offerStatus: OfferStatus.accepted },
+      });
       expect(result.offerStatus).toBe(OfferStatus.accepted);
     });
 
-    it('allows offer recipient to decline a pending offer', async () => {
+    it('allows offer recipient to decline a pending offer atomically inside a transaction', async () => {
       prisma.message.findUnique.mockResolvedValue(baseOfferMessage);
-      prisma.message.update.mockResolvedValue({
+      prisma.message.updateMany.mockResolvedValue({ count: 1 });
+      prisma.conversation.update.mockResolvedValue({});
+      prisma.message.findUniqueOrThrow.mockResolvedValue({
         ...baseOfferMessage,
         offerStatus: OfferStatus.declined,
       });
-      prisma.conversation.update.mockResolvedValue({});
 
       const result = await service.respondToOffer(userB.id, messageId, {
         action: 'decline',
       });
 
-      expect(prisma.message.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: messageId },
-          data: { offerStatus: OfferStatus.declined },
-        }),
-      );
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.message.updateMany).toHaveBeenCalledWith({
+        where: { id: messageId, offerStatus: OfferStatus.pending },
+        data: { offerStatus: OfferStatus.declined },
+      });
       expect(result.offerStatus).toBe(OfferStatus.declined);
     });
   });

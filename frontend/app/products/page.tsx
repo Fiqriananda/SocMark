@@ -2,41 +2,118 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import Footer from "../components/Footer";
-import { products } from "./[id]/productData";
+import { apiFetch } from "../lib/api";
 
-type SortOrder = "featured" | "price-low" | "price-high" | "rating";
+type SortOrder = "latest" | "price_asc" | "price_desc";
 
 const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
-  { value: "featured", label: "Featured" },
-  { value: "price-low", label: "Price: low to high" },
-  { value: "price-high", label: "Price: high to low" },
-  { value: "rating", label: "Top rated" },
+  { value: "latest", label: "Featured" },
+  { value: "price_asc", label: "Price: low to high" },
+  { value: "price_desc", label: "Price: high to low" },
 ];
 
-const productEntries = Object.entries(products);
-const categories = ["All", ...new Set(productEntries.map(([, product]) => product.category))];
+const FALLBACK_IMAGE =
+  "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=800&q=80";
 
-function formatPrice(amount: number) {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 2,
-  }).format(amount);
+function resolveImageUrl(url?: string | null): string {
+  const trimmed = url?.trim();
+  if (!trimmed) return FALLBACK_IMAGE;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("/")) {
+    return trimmed;
+  }
+  return FALLBACK_IMAGE;
+}
+
+interface ApiProductImage {
+  id: string;
+  imageUrl: string;
+  altText?: string | null;
+  sortOrder?: number | null;
+}
+
+interface ApiProductVariant {
+  id: string;
+  variantName: string;
+  priceAdjustment?: number | string | null;
+  inventoryQuantity: number;
+  isActive?: boolean | null;
+}
+
+interface ApiProduct {
+  id: string;
+  title: string;
+  name?: string;
+  slug: string;
+  description: string;
+  basePrice: number | string;
+  currency?: string | null;
+  condition?: string;
+  category?: { id: number; name: string; slug: string } | null;
+  images?: ApiProductImage[];
+  variants?: ApiProductVariant[];
+  shop?: {
+    id: string;
+    shopName: string;
+    slug: string;
+    ratingAvg?: number | string | null;
+    reviewCount?: number | null;
+  } | null;
+}
+
+interface ProductsResponse {
+  data: ApiProduct[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+function formatPrice(amount: number | string, currency = "USD") {
+  const numeric = Number(amount);
+  const safeAmount = Number.isFinite(numeric) ? numeric : 0;
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: currency || "USD",
+      maximumFractionDigits: 2,
+    }).format(safeAmount);
+  } catch {
+    return `$${safeAmount.toFixed(2)}`;
+  }
 }
 
 export default function ProductsPage() {
+  const [products, setProducts] = useState<ApiProduct[]>([]);
+  const [meta, setMeta] = useState({ page: 1, limit: 12, total: 0, totalPages: 1 });
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
   const [activeCategory, setActiveCategory] = useState("All");
   const [search, setSearch] = useState("");
-  const [sortOrder, setSortOrder] = useState<SortOrder>("featured");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("latest");
   const [isSortOpen, setIsSortOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const sortContainerRef = useRef<HTMLDivElement>(null);
   const sortButtonRef = useRef<HTMLButtonElement>(null);
 
-  const activeSortOption = SORT_OPTIONS.find((option) => option.value === sortOrder) ?? SORT_OPTIONS[0];
+  const activeSortOption =
+    SORT_OPTIONS.find((option) => option.value === sortOrder) ?? SORT_OPTIONS[0];
   const activeSortIndex = SORT_OPTIONS.findIndex((option) => option.value === sortOrder);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+      setActiveCategory("All");
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     if (!isSortOpen) return;
@@ -51,6 +128,73 @@ export default function ProductsPage() {
     return () => document.removeEventListener("pointerdown", handlePointerDown);
   }, [isSortOpen]);
 
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadProducts() {
+      try {
+        const params = new URLSearchParams({
+          page: String(page),
+          limit: "12",
+          sort: sortOrder,
+        });
+        if (debouncedSearch) {
+          params.set("search", debouncedSearch);
+        }
+
+        const res = await apiFetch(`/api/v1/products?${params.toString()}`);
+        const payload = (await res.json().catch(() => null)) as
+          | ProductsResponse
+          | { message?: string | string[] }
+          | null;
+
+        if (!res.ok) {
+          const msg =
+            payload && "message" in payload
+              ? Array.isArray(payload.message)
+                ? payload.message.join(", ")
+                : payload.message
+              : `Failed to load products (${res.status})`;
+          throw new Error(msg || "Failed to load products.");
+        }
+
+        if (cancelled) return;
+        const typed = payload as ProductsResponse;
+        setProducts(Array.isArray(typed?.data) ? typed.data : []);
+        setMeta(
+          typed?.meta ?? {
+            page,
+            limit: 12,
+            total: Array.isArray(typed?.data) ? typed.data.length : 0,
+            totalPages: 1,
+          },
+        );
+        setError("");
+      } catch (err) {
+        if (cancelled) return;
+        setError(
+          err instanceof Error ? err.message : "Unable to load products from the backend server.",
+        );
+        setProducts([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void loadProducts();
+    return () => {
+      cancelled = true;
+    };
+  }, [page, sortOrder, debouncedSearch, reloadNonce]);
+
+  const fetchProducts = useCallback(() => {
+    setLoading(true);
+    setError("");
+    setReloadNonce((n) => n + 1);
+  }, []);
+
   function openSortMenu(initialIndex = activeSortIndex >= 0 ? activeSortIndex : 0) {
     setHighlightedIndex(initialIndex);
     setIsSortOpen(true);
@@ -58,13 +202,20 @@ export default function ProductsPage() {
 
   function selectSortOption(value: SortOrder) {
     setSortOrder(value);
+    setPage(1);
+    setActiveCategory("All");
     setIsSortOpen(false);
     sortButtonRef.current?.focus();
   }
 
   function handleSortKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!isSortOpen) {
-      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+      if (
+        event.key === "ArrowDown" ||
+        event.key === "ArrowUp" ||
+        event.key === "Enter" ||
+        event.key === " "
+      ) {
         event.preventDefault();
         openSortMenu();
       }
@@ -94,19 +245,20 @@ export default function ProductsPage() {
       setIsSortOpen(false);
     }
   }
-  const normalizedSearch = search.trim().toLowerCase();
-  const visibleProducts = productEntries
-    .filter(([, product]) => {
-      const matchesCategory = activeCategory === "All" || product.category === activeCategory;
-      const searchableText = `${product.name} ${product.brand} ${product.seller} ${product.category}`;
-      return matchesCategory && searchableText.toLowerCase().includes(normalizedSearch);
-    })
-    .sort(([, first], [, second]) => {
-      if (sortOrder === "price-low") return first.price - second.price;
-      if (sortOrder === "price-high") return second.price - first.price;
-      if (sortOrder === "rating") return second.rating - first.rating;
-      return 0;
-    });
+
+  const categories = useMemo(() => {
+    const names = products
+      .map((product) => product.category?.name)
+      .filter((name): name is string => Boolean(name));
+    return ["All", ...new Set(names)];
+  }, [products]);
+
+  const effectiveCategory = categories.includes(activeCategory) ? activeCategory : "All";
+
+  const visibleProducts = useMemo(() => {
+    if (effectiveCategory === "All") return products;
+    return products.filter((product) => product.category?.name === effectiveCategory);
+  }, [products, effectiveCategory]);
 
   return (
     <div className="feed-page-body min-h-screen flex flex-col">
@@ -118,7 +270,9 @@ export default function ProductsPage() {
             <p>Discover pieces selected by creators and independent shops.</p>
           </div>
           <span className="all-products-count" aria-live="polite">
-            {visibleProducts.length} {visibleProducts.length === 1 ? "item" : "items"}
+            {loading
+              ? "Loading..."
+              : `${visibleProducts.length} ${visibleProducts.length === 1 ? "item" : "items"}`}
           </span>
         </header>
 
@@ -126,8 +280,8 @@ export default function ProductsPage() {
           <input
             className="all-products-search"
             type="search"
-            placeholder="Search products, brands, or shops"
-            aria-label="Search products, brands, or shops"
+            placeholder="Search products by title or description"
+            aria-label="Search products by title or description"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -220,44 +374,143 @@ export default function ProductsPage() {
             <button
               key={category}
               type="button"
-              className={`all-products-category ${activeCategory === category ? "active" : ""}`}
+              className={`all-products-category ${effectiveCategory === category ? "active" : ""}`}
               onClick={() => setActiveCategory(category)}
-              aria-pressed={activeCategory === category}
+              aria-pressed={effectiveCategory === category}
             >
               {category}
             </button>
           ))}
         </nav>
 
-        <section className="all-products-grid" aria-label="All products">
-          {visibleProducts.length > 0 ? (
-            visibleProducts.map(([id, product]) => (
-              <Link className="all-products-card" href={`/products/${id}`} key={id}>
-                <Image
-                  className="all-products-card-image"
-                  src={product.images[0]}
-                  alt={product.name}
-                  width={800}
-                  height={600}
-                />
-                <div className="all-products-card-copy">
-                  <span className="all-products-card-category">{product.category}</span>
-                  <h2>{product.name}</h2>
-                  <p className="all-products-seller">By {product.seller}</p>
-                  <div className="all-products-card-price">
-                    <strong>{formatPrice(product.price)}</strong>
-                    <del>{formatPrice(product.oldPrice)}</del>
-                  </div>
-                  <p className="all-products-rating">
-                    <span aria-hidden="true">★</span> {product.rating} · {product.reviews} reviews
-                  </p>
+        {error && (
+          <div
+            role="alert"
+            className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]"
+          >
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void fetchProducts()}
+              className="rounded-lg bg-[#b91c1c] px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        <section className="all-products-grid" aria-label="All products" aria-busy={loading}>
+          {loading ? (
+            Array.from({ length: 8 }).map((_, index) => (
+              <div
+                key={index}
+                className="all-products-card animate-pulse"
+                aria-hidden="true"
+              >
+                <div className="h-[220px] w-full bg-[#e5e7eb]" />
+                <div className="all-products-card-copy space-y-2.5">
+                  <div className="h-3 w-20 rounded bg-[#e5e7eb]" />
+                  <div className="h-4 w-4/5 rounded bg-[#e5e7eb]" />
+                  <div className="h-3 w-1/2 rounded bg-[#f3f4f6]" />
+                  <div className="h-4 w-24 rounded bg-[#e5e7eb]" />
                 </div>
-              </Link>
+              </div>
             ))
+          ) : visibleProducts.length > 0 ? (
+            visibleProducts.map((product) => {
+              const title = product.name || product.title;
+              const coverImage = resolveImageUrl(product.images?.[0]?.imageUrl);
+              const categoryName = product.category?.name || "General";
+              const sellerName = product.shop?.shopName || "SocMark Shop";
+              const rating = Number(product.shop?.ratingAvg ?? 5).toFixed(1);
+              const reviewCount = product.shop?.reviewCount ?? 0;
+              const activeVariants = (product.variants ?? []).filter(
+                (variant) => variant.isActive !== false,
+              );
+              const totalStock =
+                activeVariants.length > 0
+                  ? activeVariants.reduce((sum, variant) => sum + (variant.inventoryQuantity ?? 0), 0)
+                  : null;
+
+              return (
+                <Link
+                  className="all-products-card"
+                  href={`/products/${encodeURIComponent(product.slug || product.id)}`}
+                  key={product.id}
+                >
+                  <Image
+                    className="all-products-card-image"
+                    src={coverImage}
+                    alt={title}
+                    width={800}
+                    height={600}
+                    unoptimized
+                  />
+                  <div className="all-products-card-copy">
+                    <span className="all-products-card-category">{categoryName}</span>
+                    <h2>{title}</h2>
+                    <p className="all-products-seller">By {sellerName}</p>
+                    <div className="all-products-card-price">
+                      <strong>{formatPrice(product.basePrice, product.currency || "USD")}</strong>
+                      {totalStock !== null && (
+                        <span className="text-xs font-medium text-[#6b7280]">
+                          {totalStock > 0 ? `${totalStock} in stock` : "Out of stock"}
+                        </span>
+                      )}
+                    </div>
+                    <p className="all-products-rating">
+                      {reviewCount > 0 ? (
+                        <>
+                          <span aria-hidden="true">★</span> {rating} · {reviewCount}{" "}
+                          {reviewCount === 1 ? "review" : "reviews"}
+                        </>
+                      ) : (
+                        "No reviews yet"
+                      )}
+                    </p>
+                  </div>
+                </Link>
+              );
+            })
           ) : (
-            <p className="all-products-empty">No products match your search.</p>
+            <p className="all-products-empty">
+              {error ? "Could not display products right now." : "No products match your search."}
+            </p>
           )}
         </section>
+
+        {!loading && meta.totalPages > 1 && (
+          <nav
+            aria-label="Products pagination"
+            className="mt-8 flex items-center justify-center gap-3 text-sm"
+          >
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => {
+                setPage((current) => Math.max(1, current - 1));
+                setActiveCategory("All");
+              }}
+              className="rounded-lg border border-[#d1d5db] bg-white px-4 py-2 font-semibold text-[#111827] disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <span className="text-xs font-medium text-[#6b7280]">
+              Page {meta.page} of {meta.totalPages} ({meta.total} products)
+            </span>
+            <button
+              type="button"
+              disabled={page >= meta.totalPages}
+              onClick={() => {
+                setPage((current) => current + 1);
+                setActiveCategory("All");
+              }}
+              className="rounded-lg border border-[#d1d5db] bg-white px-4 py-2 font-semibold text-[#111827] disabled:opacity-40"
+            >
+              Next
+            </button>
+          </nav>
+        )}
       </main>
       <Footer />
     </div>

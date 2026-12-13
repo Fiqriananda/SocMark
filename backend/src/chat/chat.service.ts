@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OfferStatus } from '../generated/prisma/client.js';
+import { OfferStatus, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateConversationDto } from './dto/create-conversation.dto.js';
 import { QueryMessagesDto } from './dto/query-messages.dto.js';
@@ -32,6 +32,31 @@ const PRODUCT_PREVIEW_SELECT = {
     select: { imageUrl: true },
   },
 } as const;
+
+const CONVERSATION_INCLUDE = {
+  userOne: { select: PUBLIC_PARTNER_SELECT },
+  userTwo: { select: PUBLIC_PARTNER_SELECT },
+  product: { select: PRODUCT_PREVIEW_SELECT },
+  messages: {
+    orderBy: { createdAt: 'desc' as const },
+    take: 1,
+    include: {
+      sender: { select: PUBLIC_PARTNER_SELECT },
+    },
+  },
+} as const;
+
+function isPrismaUniqueConstraintError(err: unknown): boolean {
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    return err.code === 'P2002';
+  }
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2002'
+  );
+}
 
 export interface ChatPartner {
   id: string;
@@ -200,78 +225,61 @@ export class ChatService {
         ? [userId, dto.recipientId]
         : [dto.recipientId, userId];
 
-    const existing = await this.prisma.conversation.findFirst({
-      where: {
-        OR: [
-          { participantOne, participantTwo },
-          { participantOne: participantTwo, participantTwo: participantOne },
-        ],
-      },
-      include: {
-        userOne: { select: PUBLIC_PARTNER_SELECT },
-        userTwo: { select: PUBLIC_PARTNER_SELECT },
-        product: { select: PRODUCT_PREVIEW_SELECT },
-        messages: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          include: {
-            sender: { select: PUBLIC_PARTNER_SELECT },
-          },
+    const findExisting = () =>
+      this.prisma.conversation.findFirst({
+        where: {
+          OR: [
+            { participantOne, participantTwo },
+            { participantOne: participantTwo, participantTwo: participantOne },
+          ],
         },
-      },
-    });
+        include: CONVERSATION_INCLUDE,
+      });
 
-    if (existing) {
+    const syncProductIfNeeded = async (conversation: RawConversation) => {
       if (
         dto.associatedProductId &&
-        existing.associatedProductId !== dto.associatedProductId
+        conversation.associatedProductId !== dto.associatedProductId
       ) {
         const updated = await this.prisma.conversation.update({
-          where: { id: existing.id },
+          where: { id: conversation.id },
           data: {
             associatedProductId: dto.associatedProductId,
             updatedAt: new Date(),
           },
-          include: {
-            userOne: { select: PUBLIC_PARTNER_SELECT },
-            userTwo: { select: PUBLIC_PARTNER_SELECT },
-            product: { select: PRODUCT_PREVIEW_SELECT },
-            messages: {
-              orderBy: { createdAt: 'desc' },
-              take: 1,
-              include: {
-                sender: { select: PUBLIC_PARTNER_SELECT },
-              },
-            },
-          },
+          include: CONVERSATION_INCLUDE,
         });
         return this.formatConversation(updated, userId);
       }
 
-      return this.formatConversation(existing, userId);
+      return this.formatConversation(conversation, userId);
+    };
+
+    const existing = await findExisting();
+    if (existing) {
+      return syncProductIfNeeded(existing);
     }
 
-    const created = await this.prisma.conversation.create({
-      data: {
-        participantOne,
-        participantTwo,
-        associatedProductId: dto.associatedProductId ?? null,
-      },
-      include: {
-        userOne: { select: PUBLIC_PARTNER_SELECT },
-        userTwo: { select: PUBLIC_PARTNER_SELECT },
-        product: { select: PRODUCT_PREVIEW_SELECT },
-        messages: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          include: {
-            sender: { select: PUBLIC_PARTNER_SELECT },
-          },
+    try {
+      const created = await this.prisma.conversation.create({
+        data: {
+          participantOne,
+          participantTwo,
+          associatedProductId: dto.associatedProductId ?? null,
         },
-      },
-    });
+        include: CONVERSATION_INCLUDE,
+      });
 
-    return this.formatConversation(created, userId);
+      return this.formatConversation(created, userId);
+    } catch (err) {
+      if (isPrismaUniqueConstraintError(err)) {
+        const raced = await findExisting();
+        if (raced) {
+          return syncProductIfNeeded(raced);
+        }
+      }
+      throw err;
+    }
   }
 
   async getMessages(
@@ -411,11 +419,11 @@ export class ChatService {
       throw new NotFoundException('Message not found.');
     }
 
+    this.assertParticipant(message.conversation, userId);
+
     if (!message.isOffer) {
       throw new BadRequestException('This message is not a price offer.');
     }
-
-    this.assertParticipant(message.conversation, userId);
 
     if (message.senderId === userId) {
       throw new ForbiddenException(
@@ -430,17 +438,32 @@ export class ChatService {
     const nextStatus =
       dto.action === 'accept' ? OfferStatus.accepted : OfferStatus.declined;
 
-    const updated = await this.prisma.message.update({
-      where: { id: messageId },
-      data: { offerStatus: nextStatus },
-      include: {
-        sender: { select: PUBLIC_PARTNER_SELECT },
-      },
-    });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.message.updateMany({
+        where: {
+          id: messageId,
+          offerStatus: OfferStatus.pending,
+        },
+        data: {
+          offerStatus: nextStatus,
+        },
+      });
 
-    await this.prisma.conversation.update({
-      where: { id: message.conversation.id },
-      data: { updatedAt: new Date() },
+      if (result.count === 0) {
+        throw new BadRequestException('This offer has already been resolved.');
+      }
+
+      await tx.conversation.update({
+        where: { id: message.conversation.id },
+        data: { updatedAt: new Date() },
+      });
+
+      return tx.message.findUniqueOrThrow({
+        where: { id: messageId },
+        include: {
+          sender: { select: PUBLIC_PARTNER_SELECT },
+        },
+      });
     });
 
     return this.formatMessage(updated);

@@ -119,24 +119,26 @@ export class UsersService {
     },
     viewerId?: string,
   ) {
-    let isFollowing = false;
-    if (viewerId && viewerId !== user.id) {
-      const followRecord = await this.prisma.userFollows.findUnique({
-        where: {
-          followerId_followingId: {
-            followerId: viewerId,
-            followingId: user.id,
-          },
-        },
-        select: { followerId: true },
-      });
-      isFollowing = Boolean(followRecord);
-    }
+    const [followRecord, likesAggregate] = await Promise.all([
+      viewerId && viewerId !== user.id
+        ? this.prisma.userFollows.findUnique({
+            where: {
+              followerId_followingId: {
+                followerId: viewerId,
+                followingId: user.id,
+              },
+            },
+            select: { followerId: true },
+          })
+        : Promise.resolve(null),
+      this.prisma.post.aggregate({
+        where: { userId: user.id },
+        _sum: { likesCount: true },
+      }),
+    ]);
 
-    const totalLikes = user.posts.reduce(
-      (sum, post) => sum + (post.likesCount ?? 0),
-      0,
-    );
+    const isFollowing = Boolean(followRecord);
+    const totalLikes = likesAggregate._sum.likesCount ?? 0;
 
     return {
       id: user.id,

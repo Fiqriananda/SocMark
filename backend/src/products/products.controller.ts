@@ -3,12 +3,14 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Post,
   Put,
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/decorators/active-role.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { RbacGuard } from '../common/guards/rbac.guard.js';
@@ -21,6 +23,7 @@ interface AuthenticatedUser {
   id: string;
 }
 
+@ApiTags('Products')
 @Controller('api/v1/products')
 export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
@@ -36,11 +39,13 @@ export class ProductsController {
   }
 
   @Get()
+  @Header('Cache-Control', 'public, max-age=30, stale-while-revalidate=60')
   findAll(@Query() query: ListProductsDto) {
     return this.productsService.findAll(query);
   }
 
   @Get(':id')
+  @Header('Cache-Control', 'public, max-age=30, stale-while-revalidate=60')
   findOne(@Param('id') id: string) {
     return this.productsService.findOne(id);
   }
