@@ -40,19 +40,24 @@ function withoutComment(list: CommentItem[], commentId: string): CommentItem[] {
     .filter((comment) => comment.id !== commentId)
     .map((comment) => ({
       ...comment,
-      replies: comment.replies.filter((reply) => reply.id !== commentId),
+      replies: (comment.replies ?? []).filter(
+        (reply) => reply.id !== commentId,
+      ),
     }));
 }
 
 function CommentRow({
   comment,
-  deleting,
+  deletingId,
   onDelete,
 }: {
   comment: CommentItem;
-  deleting: boolean;
+  deletingId: string | null;
   onDelete: (comment: CommentItem) => void;
 }) {
+  const deleting = deletingId === comment.id;
+  const replies = comment.replies ?? [];
+
   return (
     <div className="modal-comment-item">
       <Avatar
@@ -84,7 +89,7 @@ function CommentRow({
             {deleting ? "Menghapus…" : "Hapus"}
           </button>
         )}
-        {comment.replies.length > 0 && (
+        {replies.length > 0 && (
           <div
             style={{
               marginTop: "8px",
@@ -93,11 +98,11 @@ function CommentRow({
               gap: "8px",
             }}
           >
-            {comment.replies.map((reply) => (
+            {replies.map((reply) => (
               <CommentRow
                 key={reply.id}
                 comment={reply}
-                deleting={false}
+                deletingId={deletingId}
                 onDelete={onDelete}
               />
             ))}
@@ -807,7 +812,7 @@ export default function FeedView() {
                         <CommentRow
                           key={comment.id}
                           comment={comment}
-                          deleting={deletingId === comment.id}
+                          deletingId={deletingId}
                           onDelete={handleDeleteComment}
                         />
                       ))}

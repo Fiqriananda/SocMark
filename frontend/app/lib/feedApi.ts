@@ -62,7 +62,7 @@ export interface CommentItem {
   createdAt: string;
   author: CommentAuthor;
   isAuthor: boolean;
-  replies: CommentItem[];
+  replies?: CommentItem[];
 }
 
 export interface CommentPage {
