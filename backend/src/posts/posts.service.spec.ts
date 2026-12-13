@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PostsService } from './posts.service.js';
@@ -12,6 +16,8 @@ describe('PostsService', () => {
     userFollows: { findMany: any };
     postLike: { findMany: any; findUnique: any; create: any; delete: any };
     feedAttributionEvent: { create: any };
+    postComment: { findMany: any; findUnique: any; create: any; delete: any };
+    $transaction: any;
   };
 
   beforeEach(async () => {
@@ -41,7 +47,16 @@ describe('PostsService', () => {
       feedAttributionEvent: {
         create: vi.fn(),
       },
+      postComment: {
+        findMany: vi.fn(),
+        findUnique: vi.fn(),
+        create: vi.fn(),
+        delete: vi.fn(),
+      },
+      $transaction: vi.fn(),
     };
+    // Interactive transactions run the callback against the same mocked client
+    prisma.$transaction.mockImplementation((cb: any) => cb(prisma));
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -240,6 +255,267 @@ describe('PostsService', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('getComments', () => {
+    const author = {
+      id: 'user-1',
+      username: 'jane',
+      displayName: 'Jane',
+      avatarUrl: null,
+    };
+    const comment = (id: string, extra: any = {}) => ({
+      id,
+      postId: 'post-1',
+      authorId: 'user-1',
+      parentCommentId: null,
+      content: `content ${id}`,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      author,
+      replies: [],
+      ...extra,
+    });
+
+    it('should throw NotFoundException if the post does not exist', async () => {
+      prisma.post.findUnique.mockResolvedValue(null);
+
+      await expect(service.getComments('post-x', {})).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('should return top-level comments with nested replies, author info and cursor', async () => {
+      prisma.post.findUnique.mockResolvedValue({ id: 'post-1', commentsCount: 4 });
+      prisma.postComment.findMany.mockResolvedValue([
+        comment('c-3', {
+          replies: [
+            comment('c-4', { parentCommentId: 'c-3', authorId: 'user-2' }),
+          ],
+        }),
+        comment('c-2'),
+        comment('c-1'),
+      ]);
+
+      const result = await service.getComments('post-1', { limit: 2 }, 'user-1');
+
+      expect(prisma.postComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { postId: 'post-1', parentCommentId: null },
+          take: 3,
+          skip: 0,
+        }),
+      );
+      expect(result.data).toHaveLength(2);
+      expect(result.hasMore).toBe(true);
+      expect(result.nextCursor).toBe('c-2');
+      expect(result.totalCount).toBe(4);
+      expect(result.data[0].author).toEqual(author);
+      expect(result.data[0].isAuthor).toBe(true);
+      expect(result.data[0].replies).toHaveLength(1);
+      expect(result.data[0].replies[0]).toMatchObject({
+        id: 'c-4',
+        parentCommentId: 'c-3',
+        isAuthor: false,
+      });
+    });
+
+    it('should mark isAuthor false for anonymous readers and continue from cursor', async () => {
+      prisma.post.findUnique.mockResolvedValue({ id: 'post-1', commentsCount: 1 });
+      prisma.postComment.findMany.mockResolvedValue([comment('c-1')]);
+
+      const result = await service.getComments('post-1', { cursor: 'c-2' });
+
+      expect(prisma.postComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skip: 1, cursor: { id: 'c-2' } }),
+      );
+      expect(result.hasMore).toBe(false);
+      expect(result.nextCursor).toBeNull();
+      expect(result.data[0].isAuthor).toBe(false);
+    });
+  });
+
+  describe('createComment', () => {
+    const created = {
+      id: 'c-new',
+      postId: 'post-1',
+      parentCommentId: null,
+      content: 'Halo',
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      author: {
+        id: 'user-1',
+        username: 'jane',
+        displayName: 'Jane',
+        avatarUrl: null,
+      },
+    };
+
+    it('should throw NotFoundException if the post does not exist', async () => {
+      prisma.post.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.createComment('user-1', 'post-x', { content: 'Halo' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(prisma.postComment.create).not.toHaveBeenCalled();
+    });
+
+    it('should create a comment and increment commentsCount in one transaction', async () => {
+      prisma.post.findUnique.mockResolvedValue({ id: 'post-1' });
+      prisma.postComment.create.mockResolvedValue(created);
+      prisma.post.update.mockResolvedValue({ commentsCount: 5 });
+
+      const result = await service.createComment('user-1', 'post-1', {
+        content: 'Halo',
+      });
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.postComment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            postId: 'post-1',
+            authorId: 'user-1',
+            parentCommentId: null,
+            content: 'Halo',
+          },
+        }),
+      );
+      expect(prisma.post.update).toHaveBeenCalledWith({
+        where: { id: 'post-1' },
+        data: { commentsCount: { increment: 1 } },
+        select: { commentsCount: true },
+      });
+      expect(result.commentsCount).toBe(5);
+      expect(result.comment.author.username).toBe('jane');
+    });
+
+    it('should reject a parent comment from another post', async () => {
+      prisma.post.findUnique.mockResolvedValue({ id: 'post-1' });
+      prisma.postComment.findUnique.mockResolvedValue({
+        id: 'c-1',
+        postId: 'post-2',
+        parentCommentId: null,
+      });
+
+      await expect(
+        service.createComment('user-1', 'post-1', {
+          content: 'Halo',
+          parentCommentId: 'c-1',
+        }),
+      ).rejects.toThrow(NotFoundException);
+      expect(prisma.postComment.create).not.toHaveBeenCalled();
+    });
+
+    it('should attach a reply to a reply to the top-level thread', async () => {
+      prisma.post.findUnique.mockResolvedValue({ id: 'post-1' });
+      prisma.postComment.findUnique.mockResolvedValue({
+        id: 'c-2',
+        postId: 'post-1',
+        parentCommentId: 'c-1',
+      });
+      prisma.postComment.create.mockResolvedValue({
+        ...created,
+        parentCommentId: 'c-1',
+      });
+      prisma.post.update.mockResolvedValue({ commentsCount: 2 });
+
+      await service.createComment('user-1', 'post-1', {
+        content: 'Halo',
+        parentCommentId: 'c-2',
+      });
+
+      expect(prisma.postComment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ parentCommentId: 'c-1' }),
+        }),
+      );
+    });
+  });
+
+  describe('deleteComment', () => {
+    it('should throw NotFoundException if the comment is not on this post', async () => {
+      prisma.postComment.findUnique.mockResolvedValue({
+        id: 'c-1',
+        postId: 'post-2',
+        authorId: 'user-1',
+      });
+
+      await expect(
+        service.deleteComment('user-1', false, 'post-1', 'c-1'),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should forbid deleting someone else comment for non-admins', async () => {
+      prisma.postComment.findUnique.mockResolvedValue({
+        id: 'c-1',
+        postId: 'post-1',
+        authorId: 'user-2',
+      });
+
+      await expect(
+        service.deleteComment('user-1', false, 'post-1', 'c-1'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.postComment.delete).not.toHaveBeenCalled();
+      expect(prisma.post.update).not.toHaveBeenCalled();
+    });
+
+    it('should let the author delete and decrement by the removed subtree size', async () => {
+      prisma.postComment.findUnique.mockResolvedValue({
+        id: 'c-1',
+        postId: 'post-1',
+        authorId: 'user-1',
+      });
+      // two direct replies, no deeper descendants
+      prisma.postComment.findMany
+        .mockResolvedValueOnce([{ id: 'c-2' }, { id: 'c-3' }])
+        .mockResolvedValueOnce([]);
+      prisma.post.update.mockResolvedValue({ commentsCount: 7 });
+
+      const result = await service.deleteComment('user-1', false, 'post-1', 'c-1');
+
+      expect(prisma.postComment.delete).toHaveBeenCalledWith({
+        where: { id: 'c-1' },
+      });
+      expect(prisma.post.update).toHaveBeenCalledWith({
+        where: { id: 'post-1' },
+        data: { commentsCount: { decrement: 3 } },
+        select: { commentsCount: true },
+      });
+      expect(result).toEqual({ success: true, deletedCount: 3, commentsCount: 7 });
+    });
+
+    it('should let an admin delete another user comment', async () => {
+      prisma.postComment.findUnique.mockResolvedValue({
+        id: 'c-1',
+        postId: 'post-1',
+        authorId: 'user-2',
+      });
+      prisma.postComment.findMany.mockResolvedValue([]);
+      prisma.post.update.mockResolvedValue({ commentsCount: 0 });
+
+      const result = await service.deleteComment('admin-1', true, 'post-1', 'c-1');
+
+      expect(result.deletedCount).toBe(1);
+      expect(prisma.postComment.delete).toHaveBeenCalled();
+    });
+
+    it('should never leave a negative commentsCount', async () => {
+      prisma.postComment.findUnique.mockResolvedValue({
+        id: 'c-1',
+        postId: 'post-1',
+        authorId: 'user-1',
+      });
+      prisma.postComment.findMany.mockResolvedValue([]);
+      prisma.post.update
+        .mockResolvedValueOnce({ commentsCount: -1 })
+        .mockResolvedValueOnce({ commentsCount: 0 });
+
+      const result = await service.deleteComment('user-1', false, 'post-1', 'c-1');
+
+      expect(result.commentsCount).toBe(0);
+      expect(prisma.post.update).toHaveBeenLastCalledWith({
+        where: { id: 'post-1' },
+        data: { commentsCount: 0 },
+      });
     });
   });
 });

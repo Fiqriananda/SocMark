@@ -1,6 +1,7 @@
-import { PrismaClient } from '../src/generated/prisma/client.js';
+import bcrypt from 'bcrypt';
 import { PrismaPg } from '@prisma/adapter-pg';
 import 'dotenv/config';
+import { PrismaClient } from '../src/generated/prisma/client.js';
 
 const adapter = new PrismaPg({
   connectionString: process.env.DATABASE_URL,
@@ -8,7 +9,7 @@ const adapter = new PrismaPg({
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
-  console.log('Seeding master roles...');
+  console.log('1/4 Seeding master roles...');
 
   const roles = [
     {
@@ -36,15 +37,203 @@ async function main() {
   for (const role of roles) {
     await prisma.role.upsert({
       where: { id: role.id },
-      update: {
-        name: role.name,
-        description: role.description,
-      },
+      update: { name: role.name, description: role.description },
       create: role,
     });
   }
 
-  console.log('Master roles seeded successfully.');
+  console.log('2/4 Seeding demo accounts (password: Password123!)...');
+  const demoPasswordHash = await bcrypt.hash('Password123!', 10);
+
+  const adminUser = await prisma.user.upsert({
+    where: { email: 'admin@socmark.id' },
+    update: { displayName: 'SocMark Admin', isVerified: true, status: 'active' },
+    create: {
+      username: 'admin_socmark',
+      email: 'admin@socmark.id',
+      passwordHash: demoPasswordHash,
+      displayName: 'SocMark Admin',
+      role: 'admin',
+      status: 'active',
+      isVerified: true,
+    },
+  });
+
+  const merchantUser = await prisma.user.upsert({
+    where: { email: 'merchant@socmark.id' },
+    update: { displayName: 'Sunday Supply', isVerified: true, status: 'active' },
+    create: {
+      username: 'sunday_supply',
+      email: 'merchant@socmark.id',
+      passwordHash: demoPasswordHash,
+      displayName: 'Sunday Supply',
+      role: 'merchant',
+      status: 'active',
+      isVerified: true,
+    },
+  });
+
+  const buyerUser = await prisma.user.upsert({
+    where: { email: 'buyer@socmark.id' },
+    update: { displayName: 'Demo Buyer', isVerified: true, status: 'active' },
+    create: {
+      username: 'demo_buyer',
+      email: 'buyer@socmark.id',
+      passwordHash: demoPasswordHash,
+      displayName: 'Demo Buyer',
+      role: 'user',
+      status: 'active',
+      isVerified: true,
+    },
+  });
+
+  const roleAssignments: Array<{ userId: string; roleId: string }> = [
+    { userId: adminUser.id, roleId: 'ADMIN' },
+    { userId: adminUser.id, roleId: 'REGULAR_USER' },
+    { userId: merchantUser.id, roleId: 'MERCHANT' },
+    { userId: merchantUser.id, roleId: 'CONTENT_CREATOR' },
+    { userId: merchantUser.id, roleId: 'REGULAR_USER' },
+    { userId: buyerUser.id, roleId: 'REGULAR_USER' },
+  ];
+
+  for (const assignment of roleAssignments) {
+    await prisma.userRole.upsert({
+      where: { userId_roleId: assignment },
+      update: { status: 'ACTIVE' },
+      create: { ...assignment, status: 'ACTIVE' },
+    });
+  }
+
+  console.log('3/4 Seeding categories & demo shop...');
+  const electronics = await prisma.category.upsert({
+    where: { slug: 'electronics' },
+    update: { name: 'Electronics' },
+    create: { name: 'Electronics', slug: 'electronics' },
+  });
+
+  const fashion = await prisma.category.upsert({
+    where: { slug: 'fashion' },
+    update: { name: 'Fashion' },
+    create: { name: 'Fashion', slug: 'fashion' },
+  });
+
+  const accessories = await prisma.category.upsert({
+    where: { slug: 'accessories' },
+    update: { name: 'Accessories' },
+    create: { name: 'Accessories', slug: 'accessories' },
+  });
+
+  const shop = await prisma.shop.upsert({
+    where: { ownerId: merchantUser.id },
+    update: {
+      shopName: 'Sunday Supply',
+      slug: 'sunday-supply',
+      ratingAvg: 4.9,
+      reviewCount: 128,
+    },
+    create: {
+      ownerId: merchantUser.id,
+      shopName: 'Sunday Supply',
+      slug: 'sunday-supply',
+      description: 'Curated everyday electronics, apparel, and minimalist essentials.',
+      ratingAvg: 4.9,
+      reviewCount: 128,
+    },
+  });
+
+  console.log('4/4 Seeding demo products with valid images and variants...');
+  const demoProducts = [
+    {
+      slug: 'mono-minimal-smartwatch',
+      title: 'Mono Minimalist Smartwatch',
+      description:
+        'Clean matte-white minimalist smartwatch with crisp OLED display, 7-day battery life, and interchangeable silicone strap.',
+      basePrice: 119.0,
+      categoryId: accessories.id,
+      imageUrl:
+        'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=1200&q=85',
+      variants: [
+        { sku: 'MONO-WATCH-WHT', variantName: 'Matte White', priceAdjustment: 0, inventoryQuantity: 12 },
+        { sku: 'MONO-WATCH-BLK', variantName: 'Obsidian Black', priceAdjustment: 10, inventoryQuantity: 6 },
+      ],
+    },
+    {
+      slug: 'studio-one-wireless-headphones',
+      title: 'Studio One Wireless Headphones',
+      description:
+        'Balanced studio-grade wireless headphones with plush memory-foam cushions and up to 30 hours of battery life.',
+      basePrice: 129.0,
+      categoryId: electronics.id,
+      imageUrl:
+        'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=1200&q=85',
+      variants: [
+        { sku: 'STUDIO-ONE-MID', variantName: 'Midnight', priceAdjustment: 0, inventoryQuantity: 10 },
+        { sku: 'STUDIO-ONE-STN', variantName: 'Stone', priceAdjustment: 5, inventoryQuantity: 4 },
+      ],
+    },
+    {
+      slug: 'aster-mini-instant-camera',
+      title: 'Aster Mini Instant Camera',
+      description:
+        'Pocket-friendly instant film camera with warm nostalgic color reproduction, wrist strap, and starter film pack.',
+      basePrice: 149.0,
+      categoryId: electronics.id,
+      imageUrl:
+        'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?auto=format&fit=crop&w=1200&q=85',
+      variants: [
+        { sku: 'ASTER-CAM-CLD', variantName: 'Cloud', priceAdjustment: 0, inventoryQuantity: 8 },
+        { sku: 'ASTER-CAM-SGE', variantName: 'Sage', priceAdjustment: 6, inventoryQuantity: 5 },
+      ],
+    },
+    {
+      slug: 'cloud-knit-everyday-cardigan',
+      title: 'Cloud Knit Everyday Cardigan',
+      description:
+        'Lightweight cotton-blend cardigan with a relaxed silhouette and natural buttons, designed for everyday comfort.',
+      basePrice: 88.0,
+      categoryId: fashion.id,
+      imageUrl:
+        'https://images.unsplash.com/photo-1434389677669-e08b4cac3105?auto=format&fit=crop&w=1200&q=85',
+      variants: [
+        { sku: 'CLOUD-KNIT-M', variantName: 'Oat / M', priceAdjustment: 0, inventoryQuantity: 9 },
+        { sku: 'CLOUD-KNIT-L', variantName: 'Oat / L', priceAdjustment: 4, inventoryQuantity: 7 },
+      ],
+    },
+  ];
+
+  for (const item of demoProducts) {
+    const existing = await prisma.product.findFirst({ where: { slug: item.slug } });
+    if (existing) continue;
+
+    await prisma.product.create({
+      data: {
+        shopId: shop.id,
+        categoryId: item.categoryId,
+        title: item.title,
+        slug: item.slug,
+        description: item.description,
+        basePrice: item.basePrice,
+        currency: 'USD',
+        condition: 'brand_new',
+        status: 'active',
+        hasVariants: true,
+        images: {
+          create: [{ imageUrl: item.imageUrl, altText: item.title, sortOrder: 0 }],
+        },
+        variants: {
+          create: item.variants.map((variant) => ({
+            sku: variant.sku,
+            variantName: variant.variantName,
+            priceAdjustment: variant.priceAdjustment,
+            inventoryQuantity: variant.inventoryQuantity,
+            isActive: true,
+          })),
+        },
+      },
+    });
+  }
+
+  console.log('Seed completed successfully.');
 }
 
 main()

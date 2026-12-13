@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Header, Query, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/decorators/active-role.decorator.js';
 import { OptionalAuthGuard } from '../common/guards/optional-auth.guard.js';
@@ -18,6 +18,7 @@ export class FeedController {
 
   @Get()
   @UseGuards(OptionalAuthGuard)
+  @Header('Cache-Control', 'private, max-age=15')
   @ApiOperation({
     summary: 'Get paginated shoppable reels video feed',
     description:

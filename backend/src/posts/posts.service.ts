@@ -1,11 +1,21 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CreateCommentDto } from './dto/create-comment.dto.js';
 import { CreatePostDto } from './dto/create-post.dto.js';
+import { QueryCommentsDto } from './dto/query-comments.dto.js';
 import { QueryFeedDto } from './dto/query-feed.dto.js';
+
+const COMMENT_AUTHOR_SELECT = {
+  id: true,
+  username: true,
+  displayName: true,
+  avatarUrl: true,
+} as const;
 
 @Injectable()
 export class PostsService {
@@ -462,5 +472,197 @@ export class PostsService {
         likesCount: updated.likesCount ?? 1,
       };
     }
+  }
+
+  /**
+   * Paginated list of top-level comments (newest first) with their replies
+   * (oldest first) and author info. Public; the optional user only adds
+   * an `isAuthor` flag.
+   */
+  async getComments(
+    postId: string,
+    query: QueryCommentsDto,
+    currentUserId?: string,
+  ) {
+    const post = await this.prisma.post.findUnique({
+      where: { id: postId },
+      select: { id: true, commentsCount: true },
+    });
+
+    if (!post) {
+      throw new NotFoundException('Postingan tidak ditemukan');
+    }
+
+    const limit = query.limit || 10;
+
+    const comments = await this.prisma.postComment.findMany({
+      where: { postId, parentCommentId: null },
+      take: limit + 1,
+      skip: query.cursor ? 1 : 0,
+      cursor: query.cursor ? { id: query.cursor } : undefined,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      include: {
+        author: { select: COMMENT_AUTHOR_SELECT },
+        replies: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          include: { author: { select: COMMENT_AUTHOR_SELECT } },
+        },
+      },
+    });
+
+    const hasMore = comments.length > limit;
+    const page = hasMore ? comments.slice(0, limit) : comments;
+    const nextCursor =
+      hasMore && page.length > 0 ? page[page.length - 1].id : null;
+
+    const format = (c: any): any => ({
+      id: c.id,
+      postId: c.postId,
+      parentCommentId: c.parentCommentId,
+      content: c.content,
+      createdAt: c.createdAt,
+      author: {
+        id: c.author.id,
+        username: c.author.username,
+        displayName: c.author.displayName,
+        avatarUrl: c.author.avatarUrl,
+      },
+      isAuthor: currentUserId ? c.authorId === currentUserId : false,
+    });
+
+    return {
+      data: page.map((c) => ({
+        ...format(c),
+        replies: (c.replies ?? []).map(format),
+      })),
+      totalCount: post.commentsCount ?? 0,
+      nextCursor,
+      hasMore,
+    };
+  }
+
+  /**
+   * Create a comment or reply and increment Post.commentsCount atomically.
+   * Replies are one level deep: replying to a reply attaches to its thread.
+   */
+  async createComment(userId: string, postId: string, dto: CreateCommentDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const post = await tx.post.findUnique({
+        where: { id: postId },
+        select: { id: true },
+      });
+
+      if (!post) {
+        throw new NotFoundException('Postingan tidak ditemukan');
+      }
+
+      let parentCommentId: string | null = null;
+      if (dto.parentCommentId) {
+        const parent = await tx.postComment.findUnique({
+          where: { id: dto.parentCommentId },
+          select: { id: true, postId: true, parentCommentId: true },
+        });
+
+        if (!parent || parent.postId !== postId) {
+          throw new NotFoundException('Komentar induk tidak ditemukan');
+        }
+
+        parentCommentId = parent.parentCommentId ?? parent.id;
+      }
+
+      const comment = await tx.postComment.create({
+        data: {
+          postId,
+          authorId: userId,
+          parentCommentId,
+          content: dto.content,
+        },
+        include: { author: { select: COMMENT_AUTHOR_SELECT } },
+      });
+
+      const updated = await tx.post.update({
+        where: { id: postId },
+        data: { commentsCount: { increment: 1 } },
+        select: { commentsCount: true },
+      });
+
+      return {
+        comment: {
+          id: comment.id,
+          postId: comment.postId,
+          parentCommentId: comment.parentCommentId,
+          content: comment.content,
+          createdAt: comment.createdAt,
+          author: {
+            id: comment.author.id,
+            username: comment.author.username,
+            displayName: comment.author.displayName,
+            avatarUrl: comment.author.avatarUrl,
+          },
+          isAuthor: true,
+          replies: [],
+        },
+        commentsCount: updated.commentsCount ?? 1,
+      };
+    });
+  }
+
+  /**
+   * Delete a comment (author or ADMIN only). Replies are removed by the
+   * database cascade, so commentsCount is decremented by the whole subtree.
+   */
+  async deleteComment(
+    userId: string,
+    isAdmin: boolean,
+    postId: string,
+    commentId: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const comment = await tx.postComment.findUnique({
+        where: { id: commentId },
+        select: { id: true, postId: true, authorId: true },
+      });
+
+      if (!comment || comment.postId !== postId) {
+        throw new NotFoundException('Komentar tidak ditemukan');
+      }
+
+      if (comment.authorId !== userId && !isAdmin) {
+        throw new ForbiddenException(
+          'Hanya penulis komentar atau admin yang dapat menghapus komentar ini',
+        );
+      }
+
+      // Collect every descendant so the counter matches what the cascade removes.
+      let deletedCount = 1;
+      let frontier = [comment.id];
+      while (frontier.length > 0) {
+        const children = await tx.postComment.findMany({
+          where: { parentCommentId: { in: frontier } },
+          select: { id: true },
+        });
+        deletedCount += children.length;
+        frontier = children.map((c) => c.id);
+      }
+
+      await tx.postComment.delete({ where: { id: comment.id } });
+
+      const updated = await tx.post.update({
+        where: { id: postId },
+        data: { commentsCount: { decrement: deletedCount } },
+        select: { commentsCount: true },
+      });
+
+      let commentsCount = updated.commentsCount ?? 0;
+      if (commentsCount < 0) {
+        await tx.post.update({
+          where: { id: postId },
+          data: { commentsCount: 0 },
+        });
+        commentsCount = 0;
+      }
+
+      return { success: true, deletedCount, commentsCount };
+    });
   }
 }
