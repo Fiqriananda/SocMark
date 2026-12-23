@@ -13,6 +13,7 @@ import {
 import { apiFetch, HAS_API } from "../lib/api";
 import {
   isActiveRole,
+  ROLE_META,
   rolesFromDbRole,
   type ActiveRole,
   type DbRole,
@@ -45,6 +46,7 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
   switchRole: (target: ActiveRole) => Promise<void>;
+  refreshRoles: () => Promise<ActiveRole[]>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -203,7 +205,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (HAS_API) {
           const res = await apiFetch("/api/v1/me/switch-role", {
             method: "POST",
-            body: JSON.stringify({ role: target }),
+            body: JSON.stringify({ role: ROLE_META[target].apiRole }),
           });
           // 404/501: endpoint not shipped yet -> keep the local switch.
           if (res.status === 401 || res.status === 403) {
@@ -226,9 +228,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applyRole, user],
   );
 
+  const refreshRoles = useCallback(async (): Promise<ActiveRole[]> => {
+    if (!user) return [];
+
+    if (!HAS_API) {
+      return user.roles;
+    }
+
+    try {
+      const res = await apiFetch("/api/v1/me/roles", { method: "GET" });
+      if (!res.ok) {
+        return user.roles;
+      }
+
+      const data = (await res.json().catch(() => null)) as {
+        roles?: Array<{ roleId?: string; status?: string }>;
+      } | null;
+
+      if (!Array.isArray(data?.roles)) {
+        return user.roles;
+      }
+
+      const nextSet = new Set<ActiveRole>(["buyer"]);
+      for (const entry of data.roles) {
+        if (entry.status !== "ACTIVE") continue;
+        if (entry.roleId === "CONTENT_CREATOR") nextSet.add("creator");
+        if (entry.roleId === "MERCHANT") nextSet.add("merchant");
+        if (entry.roleId === "ADMIN") {
+          nextSet.add("creator");
+          nextSet.add("merchant");
+        }
+      }
+
+      const nextRoles = Array.from(nextSet);
+      const updatedUser: SessionUser = { ...user, roles: nextRoles };
+      writeStorage(STORAGE_KEYS.user, JSON.stringify(updatedUser));
+      setUser(updatedUser);
+      return nextRoles;
+    } catch {
+      return user.roles;
+    }
+  }, [user]);
+
   const value = useMemo<AuthContextValue>(
-    () => ({ status, user, activeRole, isSwitchingRole, login, logout, switchRole }),
-    [status, user, activeRole, isSwitchingRole, login, logout, switchRole],
+    () => ({
+      status,
+      user,
+      activeRole,
+      isSwitchingRole,
+      login,
+      logout,
+      switchRole,
+      refreshRoles,
+    }),
+    [status, user, activeRole, isSwitchingRole, login, logout, switchRole, refreshRoles],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
