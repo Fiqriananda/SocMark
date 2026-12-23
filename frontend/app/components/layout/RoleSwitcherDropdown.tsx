@@ -99,12 +99,12 @@ export default function RoleSwitcherDropdown({
           {(!hasMerchant || !hasCreator) && (
             <div className="gn-popover-footer">
               {!hasMerchant && (
-                <Link href="/merchant/kyc" className="gn-popover-link" onClick={close}>
+                <Link href="/onboarding?tab=merchant" className="gn-popover-link" onClick={close}>
                   Daftar Jadi Merchant Resmi (KYC)
                 </Link>
               )}
               {!hasCreator && (
-                <Link href="/creator/join" className="gn-popover-link" onClick={close}>
+                <Link href="/onboarding?tab=creator" className="gn-popover-link" onClick={close}>
                   Gabung Program Kreator
                 </Link>
               )}
