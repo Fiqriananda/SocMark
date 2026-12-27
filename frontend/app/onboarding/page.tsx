@@ -41,14 +41,36 @@ const INDONESIAN_BANKS = [
   "SeaBank",
 ];
 
-function slugifyStoreName(value: string): string {
+const MAX_NICHES = 10;
+
+function sanitizeSlugInput(value: string): string {
   return value
     .toLowerCase()
-    .trim()
     .replace(/[^a-z0-9\s-]/g, "")
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
+    .replace(/^-+/, "");
+}
+
+function slugifyStoreName(value: string): string {
+  return sanitizeSlugInput(value).replace(/-+$/g, "");
+}
+
+function CheckIcon() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 6 12 12 16 14" />
+    </svg>
+  );
 }
 
 function isValidHttpsUrl(value: string): boolean {
@@ -111,23 +133,26 @@ function OnboardingContent() {
     }
   }, [status, router]);
 
-  // Fetch current role statuses from backend
-  const loadRolesInfo = useCallback(async () => {
+  // Fetch current role statuses from backend and sync AuthContext in a single request
+  const syncRolesInfo = useCallback(async () => {
     if (status !== "authenticated" || !HAS_API) return;
     try {
       const data = await fetchMyRoles();
       setRolesInfo(data);
+      await refreshRoles(data);
     } catch {
       // Non-blocking: form remains usable even if role summary fails
     }
-  }, [status]);
+  }, [status, refreshRoles]);
 
   useEffect(() => {
     if (status !== "authenticated" || !HAS_API) return;
     let cancelled = false;
     fetchMyRoles()
       .then((data) => {
-        if (!cancelled) setRolesInfo(data);
+        if (cancelled) return;
+        setRolesInfo(data);
+        void refreshRoles(data);
       })
       .catch(() => {
         // Non-blocking: form remains usable even if role summary fails
@@ -135,7 +160,7 @@ function OnboardingContent() {
     return () => {
       cancelled = true;
     };
-  }, [status]);
+  }, [status, refreshRoles]);
 
   const creatorRoleEntry = rolesInfo?.roles.find((r) => r.roleId === "CONTENT_CREATOR");
   const merchantRoleEntry = rolesInfo?.roles.find((r) => r.roleId === "MERCHANT");
@@ -145,6 +170,7 @@ function OnboardingContent() {
   const isMerchantActive =
     merchantRoleEntry?.status === "ACTIVE" || Boolean(user?.roles.includes("merchant"));
   const isMerchantPending = merchantRoleEntry?.status === "PENDING_VERIFICATION";
+  const isMerchantRejected = merchantRoleEntry?.status === "REJECTED";
 
   const handleSelectTab = (tab: OnboardingTab) => {
     router.replace(`/onboarding?tab=${tab}`, { scroll: false });
@@ -158,7 +184,7 @@ function OnboardingContent() {
       setNicheInput("");
       return;
     }
-    if (niches.length >= 10) return;
+    if (niches.length >= MAX_NICHES) return;
     setNiches((prev) => [...prev, cleaned]);
     setNicheInput("");
     setCreatorErrors((prev) => {
@@ -185,7 +211,7 @@ function OnboardingContent() {
 
     const nextErrors: Record<string, string> = {};
     const finalNiches = [...niches];
-    if (nicheInput.trim()) {
+    if (nicheInput.trim() && finalNiches.length < MAX_NICHES) {
       const trimmed = nicheInput.trim();
       if (!finalNiches.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
         finalNiches.push(trimmed);
@@ -226,8 +252,7 @@ function OnboardingContent() {
       setNiches(finalNiches);
       setNicheInput("");
       setCreatorResult(res);
-      await refreshRoles();
-      await loadRolesInfo();
+      await syncRolesInfo();
     } catch (err) {
       setCreatorApiError(
         err instanceof ApiError
@@ -269,6 +294,8 @@ function OnboardingContent() {
     const nextErrors: Record<string, string> = {};
     const cleanSlug = slugifyStoreName(storeSlug);
     const cleanKtp = idCardNumber.replace(/\s+/g, "");
+    const cleanAccountNumber = accountNumber.replace(/\s+/g, "");
+    const cleanPostalCode = postalCode.replace(/\s+/g, "");
 
     if (!storeName.trim()) {
       nextErrors.storeName = "Nama toko wajib diisi.";
@@ -276,14 +303,14 @@ function OnboardingContent() {
     if (!cleanSlug) {
       nextErrors.storeSlug = "Slug toko wajib diisi (huruf kecil, angka, tanda hubung).";
     }
-    if (cleanKtp.length < 16) {
-      nextErrors.idCardNumber = "Nomor KTP (NIK) harus minimal 16 digit.";
+    if (!/^\d{16}$/.test(cleanKtp)) {
+      nextErrors.idCardNumber = "Nomor KTP (NIK) harus berupa 16 digit angka.";
     }
     if (!bankName.trim()) {
       nextErrors.bankName = "Nama bank wajib dipilih.";
     }
-    if (!accountNumber.trim()) {
-      nextErrors.accountNumber = "Nomor rekening wajib diisi.";
+    if (!/^\d{6,25}$/.test(cleanAccountNumber)) {
+      nextErrors.accountNumber = "Nomor rekening harus berupa angka (6–25 digit).";
     }
     if (!holderName.trim()) {
       nextErrors.holderName = "Nama pemilik rekening wajib diisi.";
@@ -294,8 +321,8 @@ function OnboardingContent() {
     if (!subDistrictId.trim()) {
       nextErrors.subDistrictId = "Kecamatan / kode wilayah wajib diisi.";
     }
-    if (!postalCode.trim()) {
-      nextErrors.postalCode = "Kode pos wajib diisi.";
+    if (!/^\d{5}$/.test(cleanPostalCode)) {
+      nextErrors.postalCode = "Kode pos harus berupa 5 digit angka.";
     }
     if (!ktpDocUrl.trim() || !isValidHttpsUrl(ktpDocUrl.trim())) {
       nextErrors.ktpDocUrl = "URL foto/scan KTP wajib diisi dengan tautan https:// yang valid.";
@@ -325,19 +352,19 @@ function OnboardingContent() {
         ...(taxIdNumber.trim() ? { taxIdNumber: taxIdNumber.trim() } : {}),
         bankAccount: {
           bankName: bankName.trim(),
-          accountNumber: accountNumber.trim(),
+          accountNumber: cleanAccountNumber,
           holderName: holderName.trim(),
         },
         warehouseAddress: {
           address: warehouseAddress.trim(),
           subDistrictId: subDistrictId.trim(),
-          postalCode: postalCode.trim(),
+          postalCode: cleanPostalCode,
         },
         documents,
       });
       setStoreSlug(cleanSlug);
       setMerchantResult(res);
-      await loadRolesInfo();
+      await syncRolesInfo();
     } catch (err) {
       setMerchantApiError(
         err instanceof ApiError
@@ -401,14 +428,18 @@ function OnboardingContent() {
                   ? "is-active"
                   : isMerchantPending || merchantResult
                     ? "is-pending"
-                    : "is-idle"
+                    : isMerchantRejected
+                      ? "is-rejected"
+                      : "is-idle"
               }`}
             >
               {isMerchantActive
                 ? "Aktif"
                 : isMerchantPending || merchantResult
                   ? "Menunggu Review"
-                  : "Belum Daftar"}
+                  : isMerchantRejected
+                    ? "Ditolak"
+                    : "Belum Daftar"}
             </span>
           </div>
         </section>
@@ -448,7 +479,7 @@ function OnboardingContent() {
             {creatorResult ? (
               <div className="onb-result-card">
                 <div className="onb-result-icon is-success" aria-hidden="true">
-                  ✓
+                  <CheckIcon />
                 </div>
                 <h2 className="onb-result-title">Selamat! Akun Kreator Anda Sudah Aktif</h2>
                 <p className="onb-result-desc">
@@ -695,7 +726,7 @@ function OnboardingContent() {
             {merchantResult || isMerchantPending ? (
               <div className="onb-result-card">
                 <div className="onb-result-icon is-pending" aria-hidden="true">
-                  ⏳
+                  <ClockIcon />
                 </div>
                 <span className="onb-badge is-pending">STATUS: PENDING REVIEW</span>
                 <h2 className="onb-result-title">Pengajuan Merchant KYC Sedang Ditinjau</h2>
@@ -746,7 +777,7 @@ function OnboardingContent() {
             ) : isMerchantActive ? (
               <div className="onb-result-card">
                 <div className="onb-result-icon is-success" aria-hidden="true">
-                  ✓
+                  <CheckIcon />
                 </div>
                 <span className="onb-badge is-active">MERCHANT TERVERIFIKASI</span>
                 <h2 className="onb-result-title">Toko Merchant Anda Sudah Aktif</h2>
@@ -777,6 +808,15 @@ function OnboardingContent() {
                     ditinjau oleh Admin di <code>/admin</code>.
                   </p>
                 </div>
+
+                {isMerchantRejected && (
+                  <div className="onb-alert is-error" role="alert">
+                    <span className="onb-alert-title">Pengajuan KYC sebelumnya ditolak</span>
+                    <span>
+                      Silakan periksa kembali data toko, NIK, rekening bank, serta tautan dokumen Anda, lalu kirim ulang pengajuan di bawah ini.
+                    </span>
+                  </div>
+                )}
 
                 {merchantApiError && (
                   <div className="onb-alert is-error" role="alert">
@@ -824,8 +864,9 @@ function OnboardingContent() {
                             value={storeSlug}
                             onChange={(e) => {
                               setSlugTouched(true);
-                              setStoreSlug(slugifyStoreName(e.target.value));
+                              setStoreSlug(sanitizeSlugInput(e.target.value));
                             }}
+                            onBlur={() => setStoreSlug((prev) => slugifyStoreName(prev))}
                           />
                         </div>
                         <span className="onb-hint">
