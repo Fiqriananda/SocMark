@@ -266,6 +266,23 @@ function MerchantWorkspaceInner() {
     setReloadNonce((n) => n + 1);
   }, []);
 
+  const refreshDashboardNow = useCallback(async () => {
+    try {
+      const payload = await fetchMerchantDashboard();
+      setData(payload);
+      setError("");
+      if (payload.shop) {
+        setShopNameInput(payload.shop.shopName);
+        setShopSlugInput(payload.shop.slug);
+        setShopDescInput(payload.shop.description ?? "");
+        setShopLogoInput(payload.shop.logoUrl ?? "");
+        setShopBannerInput(payload.shop.bannerUrl ?? "");
+      }
+    } catch {
+      triggerReload();
+    }
+  }, [triggerReload]);
+
   useEffect(() => {
     if (!isMerchantActive) return;
     let cancelled = false;
@@ -396,11 +413,11 @@ function MerchantWorkspaceInner() {
           : {}),
       });
       setExpandedOrderId(null);
+      await refreshDashboardNow();
       setBanner({
         text: `Status pesanan ${order.orderNumber} diperbarui menjadi ${orderStatusLabel(editOrderStatus)}.`,
         tone: "success",
       });
-      triggerReload();
     } catch (caught) {
       setBanner({
         text:
@@ -459,6 +476,7 @@ function MerchantWorkspaceInner() {
           : {}),
       });
       setSelectedOrderIds([]);
+      await refreshDashboardNow();
       setBanner({
         text:
           res.failedCount > 0
@@ -466,7 +484,6 @@ function MerchantWorkspaceInner() {
             : `${res.updatedCount} pesanan berhasil diperbarui ke ${orderStatusLabel(bulkStatus)}.`,
         tone: res.updatedCount > 0 ? "success" : "error",
       });
-      triggerReload();
     } catch (caught) {
       setBanner({
         text:
@@ -598,12 +615,14 @@ function MerchantWorkspaceInner() {
 
       if (editingProductId) {
         await updateMerchantProduct(editingProductId, payload);
+        await refreshDashboardNow();
         setBanner({
           text: `Produk "${cleanName}" berhasil diperbarui.`,
           tone: "success",
         });
       } else {
         await createMerchantProduct(payload);
+        await refreshDashboardNow();
         setBanner({
           text:
             prodStatus === "draft"
@@ -614,7 +633,6 @@ function MerchantWorkspaceInner() {
       }
       setEditingProductId(null);
       navigateSection("products");
-      triggerReload();
     } catch (caught) {
       setProdFormError(
         caught instanceof Error ? caught.message : "Gagal menyimpan produk.",
@@ -632,11 +650,11 @@ function MerchantWorkspaceInner() {
     setProductActionId(product.id);
     try {
       await updateMerchantProduct(product.id, { status: nextStatus });
+      await refreshDashboardNow();
       setBanner({
         text: `Status "${product.title}" diubah menjadi ${productStatusLabel(nextStatus)}.`,
         tone: "success",
       });
-      triggerReload();
     } catch (caught) {
       setBanner({
         text:
@@ -655,11 +673,11 @@ function MerchantWorkspaceInner() {
     setProductActionId(product.id);
     try {
       await archiveMerchantProduct(product.id);
+      await refreshDashboardNow();
       setBanner({
         text: `Produk "${product.title}" berhasil diarsipkan.`,
         tone: "success",
       });
-      triggerReload();
     } catch (caught) {
       setBanner({
         text:
@@ -701,11 +719,11 @@ function MerchantWorkspaceInner() {
         bannerUrl: shopBannerInput.trim() || null,
       });
       setShopSlugInput(updated.slug);
+      await refreshDashboardNow();
       setBanner({
         text: `Pengaturan toko "${updated.shopName}" berhasil disimpan.`,
         tone: "success",
       });
-      triggerReload();
     } catch (caught) {
       setShopFormError(
         caught instanceof Error
