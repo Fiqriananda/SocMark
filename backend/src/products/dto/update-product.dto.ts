@@ -11,7 +11,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
-import { ProductStatus } from '../../generated/prisma/enums.js';
+import { ItemCondition, ProductStatus } from '../../generated/prisma/enums.js';
 
 export class UpdateProductDto {
   @IsOptional()
@@ -46,4 +46,20 @@ export class UpdateProductDto {
   @IsOptional()
   @IsEnum(ProductStatus)
   status?: ProductStatus;
+
+  @IsOptional()
+  @IsEnum(ItemCondition)
+  condition?: ItemCondition;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999999)
+  stock?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  sku?: string;
 }

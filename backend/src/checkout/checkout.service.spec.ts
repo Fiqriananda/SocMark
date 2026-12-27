@@ -150,6 +150,28 @@ describe('CheckoutService', () => {
       mocks.cartFindMany.mockResolvedValue([]);
       await expect(service.preview('buyer-1', {})).rejects.toThrow(BadRequestException);
     });
+
+    it('throws ForbiddenException when a merchant attempts to preview checkout of their own product', async () => {
+      mocks.productFindMany.mockResolvedValue([
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          shopId: 'shop-1',
+          title: 'Own Jacket',
+          status: ProductStatus.active,
+          basePrice: '40.00',
+          shop: { id: 'shop-1', ownerId: 'merchant-1', shopName: 'Own Lab', slug: 'own-lab' },
+          images: [{ imageUrl: 'https://example.com/jacket.jpg' }],
+          variants: [],
+        },
+      ]);
+
+      await expect(
+        service.preview('merchant-1', {
+          courier: CheckoutCourier.STANDARD,
+          items: [{ productId: '11111111-1111-4111-8111-111111111111', quantity: 1 }],
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
   });
 
   describe('checkout', () => {

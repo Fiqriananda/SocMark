@@ -9,6 +9,7 @@ import { useCart } from "../../context/CartContext";
 import { useNotifications } from "../../context/NotificationContext";
 import { NAV_TABS } from "../../lib/navigation";
 import { ROLE_META } from "../../lib/roles";
+import { decodeJwt, readStorage, STORAGE_KEYS } from "../../lib/session";
 import { useDismiss } from "../../lib/useDismiss";
 import GlobalSearchInput from "./GlobalSearchInput";
 import NavActionBadges from "./NavActionBadges";
@@ -41,6 +42,11 @@ function UserMenu() {
 
   if (!user) return null;
 
+  const token = readStorage(STORAGE_KEYS.token);
+  const claims = token ? decodeJwt<{ role?: string; roles?: string[] }>(token) : null;
+  const isAdmin =
+    claims?.role === "admin" || (Array.isArray(claims?.roles) && claims.roles.includes("ADMIN"));
+
   return (
     <div className="gn-popover-root" ref={ref}>
       <button
@@ -70,9 +76,20 @@ function UserMenu() {
           <Link href="/profile" role="menuitem" className="gn-menu-item" onClick={close}>
             Profil Saya
           </Link>
-          <Link href="/settings" role="menuitem" className="gn-menu-item" onClick={close}>
-            Pengaturan Akun
+          <Link href="/profile?tab=settings" role="menuitem" className="gn-menu-item" onClick={close}>
+            Edit Profil &amp; Pengaturan
           </Link>
+          <Link href="/orders" role="menuitem" className="gn-menu-item" onClick={close}>
+            Pesanan Saya
+          </Link>
+          <Link href="/chat" role="menuitem" className="gn-menu-item" onClick={close}>
+            Pesan &amp; Nego
+          </Link>
+          {isAdmin && (
+            <Link href="/admin" role="menuitem" className="gn-menu-item" onClick={close}>
+              Admin Panel
+            </Link>
+          )}
           <button
             type="button"
             role="menuitem"

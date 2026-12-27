@@ -288,6 +288,11 @@ export class CheckoutService {
     const variantDemandMap = new Map<string, { variantId: string; label: string; available: number; requested: number }>();
 
     for (const { product, variant, quantity } of lines) {
+      if (product.shop?.ownerId && product.shop.ownerId === userId) {
+        throw new ForbiddenException(
+          `Anda tidak dapat membeli produk "${product.title}" dari toko Anda sendiri`,
+        );
+      }
       if (product.status !== ProductStatus.active) {
         throw new BadRequestException(`Product "${product.title}" is not active and cannot be checked out`);
       }
@@ -345,7 +350,7 @@ export class CheckoutService {
       const pairs = Array.from(merged.values());
       const products = await db.product.findMany({
         where: { id: { in: Array.from(new Set(pairs.map((i) => i.productId))) } },
-        include: { shop: { select: { id: true, shopName: true, slug: true } }, images: { take: 1, orderBy: { sortOrder: 'asc' }, select: { imageUrl: true } }, variants: true },
+        include: { shop: { select: { id: true, ownerId: true, shopName: true, slug: true } }, images: { take: 1, orderBy: { sortOrder: 'asc' }, select: { imageUrl: true } }, variants: true },
       });
       const productById = new Map(products.map((p) => [p.id, p]));
       const lines = pairs.map((item) => {
@@ -361,7 +366,7 @@ export class CheckoutService {
     const cartItems = await db.cartItem.findMany({
       where: options.cartItemIds?.length ? { userId, id: { in: options.cartItemIds } } : { userId },
       include: {
-        product: { include: { shop: { select: { id: true, shopName: true, slug: true } }, images: { take: 1, orderBy: { sortOrder: 'asc' }, select: { imageUrl: true } } } },
+        product: { include: { shop: { select: { id: true, ownerId: true, shopName: true, slug: true } }, images: { take: 1, orderBy: { sortOrder: 'asc' }, select: { imageUrl: true } } } },
         variant: true,
       },
       orderBy: { createdAt: 'desc' },

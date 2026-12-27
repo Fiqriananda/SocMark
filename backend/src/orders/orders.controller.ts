@@ -24,6 +24,10 @@ import { RbacGuard } from '../common/guards/rbac.guard.js';
 import { DisputeOrderDto } from './dto/dispute-order.dto.js';
 import { ListOrdersDto } from './dto/list-orders.dto.js';
 import { ShipOrderDto } from './dto/ship-order.dto.js';
+import {
+  BulkUpdateOrderStatusDto,
+  UpdateOrderStatusDto,
+} from './dto/update-order-status.dto.js';
 import { OrdersService } from './orders.service.js';
 
 interface AuthenticatedUser {
@@ -96,6 +100,47 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     return this.ordersService.getOrderById(user.id, activeRole, id);
+  }
+
+  @Patch('bulk-status')
+  @Roles('MERCHANT')
+  @ApiHeader({
+    name: 'X-Active-Role',
+    description: 'Active role must be MERCHANT',
+    required: true,
+    example: 'MERCHANT',
+  })
+  @ApiOperation({
+    summary: 'Bulk update status for multiple shop orders',
+  })
+  bulkUpdateOrderStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: BulkUpdateOrderStatusDto,
+  ) {
+    return this.ordersService.bulkUpdateOrderStatus(user.id, dto);
+  }
+
+  @Patch(':id/status')
+  @Roles('MERCHANT')
+  @ApiHeader({
+    name: 'X-Active-Role',
+    description: 'Active role must be MERCHANT',
+    required: true,
+    example: 'MERCHANT',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'Order UUID or unique orderNumber',
+  })
+  @ApiOperation({
+    summary: 'Update order lifecycle status for a shop order',
+  })
+  updateOrderStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateOrderStatusDto,
+  ) {
+    return this.ordersService.updateOrderStatus(user.id, id, dto);
   }
 
   @Patch(':id/ship')

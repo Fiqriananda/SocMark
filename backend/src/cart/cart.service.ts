@@ -29,6 +29,7 @@ export class CartService {
           shop: {
             select: {
               id: true,
+              ownerId: true,
               shopName: true,
             },
           },
@@ -43,6 +44,11 @@ export class CartService {
       throw new NotFoundException('Produk tidak ditemukan');
     }
 
+    if (product.shop?.ownerId && product.shop.ownerId === userId) {
+      throw new ForbiddenException(
+        'Anda tidak dapat membeli produk dari toko Anda sendiri',
+      );
+    }
 
     if (product.status !== 'active') {
       throw new BadRequestException('Produk tidak aktif dan tidak dapat dibeli');

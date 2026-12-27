@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Footer from "../../components/Footer";
+import { useAuth } from "../../context/AuthContext";
 import { useCart } from "../../context/CartContext";
-import { apiFetch } from "../../lib/api";
+import { apiFetch, createConversation, sendConversationMessage } from "../../lib/api";
 import { Icon } from "./ProductDetailIcons";
 import type { ProductInfoTab } from "./productTypes";
 
@@ -41,12 +42,16 @@ interface ApiProductVariant {
 
 interface ApiProductShop {
   id: string;
+  ownerId?: string | null;
   shopName: string;
   slug: string;
   description?: string | null;
   logoUrl?: string | null;
   ratingAvg?: number | string | null;
   reviewCount?: number | null;
+  owner?: {
+    username: string;
+  } | null;
 }
 
 interface ApiProductDetail {
@@ -121,6 +126,7 @@ function ProductDetailRoute() {
 
 function ProductDetailView({ productId }: { productId: string }) {
   const router = useRouter();
+  const { status: authStatus, user } = useAuth();
   const { addCartItem } = useCart();
 
   const [product, setProduct] = useState<ApiProductDetail | null>(null);
@@ -133,9 +139,11 @@ function ProductDetailView({ productId }: { productId: string }) {
   const [quantity, setQuantity] = useState(1);
   const [activeTab, setActiveTab] = useState<ProductInfoTab>("Overview");
   const [addingToCart, setAddingToCart] = useState(false);
+  const [guestCartPrompt, setGuestCartPrompt] = useState(false);
   const [offerOpen, setOfferOpen] = useState(false);
   const [offerAmount, setOfferAmount] = useState("");
   const [offerError, setOfferError] = useState("");
+  const [sendingOffer, setSendingOffer] = useState(false);
   const [toast, setToast] = useState("");
   const [isWishlisted, setIsWishlisted] = useState(false);
 
@@ -249,8 +257,13 @@ function ProductDetailView({ productId }: { productId: string }) {
   const maxQuantity = stock !== null ? Math.max(1, stock) : 99;
 
   async function handleAddToCart(redirectToCheckout = false) {
-    if (!product || isOutOfStock || addingToCart) return;
+    if (!product || isOutOfStock || addingToCart || isOwnShop) return;
+    if (authStatus !== "authenticated") {
+      setGuestCartPrompt(true);
+      return;
+    }
 
+    setGuestCartPrompt(false);
     setAddingToCart(true);
     try {
       const res = await apiFetch("/api/v1/cart/items", {
@@ -267,7 +280,7 @@ function ProductDetailView({ productId }: { productId: string }) {
         | null;
 
       if (res.status === 401) {
-        setToast("Please sign in to add items to your cart.");
+        setGuestCartPrompt(true);
         return;
       }
 
@@ -307,9 +320,14 @@ function ProductDetailView({ productId }: { productId: string }) {
     }
   }
 
-  function handleOfferSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleOfferSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!product) return;
+    if (!product || sendingOffer) return;
+    if (authStatus !== "authenticated") {
+      setOfferOpen(false);
+      router.push(`/login?next=${encodeURIComponent(`/products/${productId}`)}`);
+      return;
+    }
     const amount = Number(offerAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
       setOfferError("Enter a valid offer amount greater than zero.");
@@ -319,12 +337,39 @@ function ProductDetailView({ productId }: { productId: string }) {
       setOfferError("Your offer should be lower than the listed price.");
       return;
     }
-    setOfferOpen(false);
-    setOfferAmount("");
+    const sellerOwnerId = product.shop?.ownerId;
+    if (!sellerOwnerId) {
+      setOfferError("Seller chat is unavailable for this product.");
+      return;
+    }
+    if (user?.id && sellerOwnerId === user.id) {
+      setOfferError("You cannot send an offer to your own store.");
+      return;
+    }
+
+    setSendingOffer(true);
     setOfferError("");
-    setToast(
-      `Your ${formatPrice(amount, currency)} offer was sent to ${product.shop?.shopName || "the seller"}.`,
-    );
+    try {
+      const conversation = await createConversation({
+        recipientId: sellerOwnerId,
+        associatedProductId: product.id,
+      });
+      await sendConversationMessage(conversation.id, {
+        body: `Offer for ${product.name || product.title}`,
+        isOffer: true,
+        offerAmount: amount,
+      });
+      setOfferOpen(false);
+      setOfferAmount("");
+      setToast(
+        `Your ${formatPrice(amount, currency)} offer was sent to ${product.shop?.shopName || "the seller"}.`,
+      );
+      router.push(`/chat?conversationId=${encodeURIComponent(conversation.id)}`);
+    } catch (err) {
+      setOfferError(err instanceof Error ? err.message : "Failed to send offer.");
+    } finally {
+      setSendingOffer(false);
+    }
   }
 
   if (loading) {
@@ -380,6 +425,9 @@ function ProductDetailView({ productId }: { productId: string }) {
   const productTitle = product.name || product.title;
   const categoryName = product.category?.name || "Catalog";
   const sellerName = product.shop?.shopName || "SocMark Shop";
+  const sellerOwnerId = product.shop?.ownerId ?? null;
+  const sellerUsername = product.shop?.owner?.username ?? null;
+  const isOwnShop = Boolean(user?.id && sellerOwnerId && user.id === sellerOwnerId);
   const sellerRating = Number(product.shop?.ratingAvg ?? 5).toFixed(1);
   const reviewCount = product.shop?.reviewCount ?? 0;
   const conditionLabel = formatCondition(product.condition);
@@ -500,7 +548,14 @@ function ProductDetailView({ productId }: { productId: string }) {
                     </span>
                     <strong>{sellerRating}</strong>
                     <span className="detail-rating-separator">·</span>
-                    <a href="#reviews">
+                    <a
+                      href="#reviews"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        setActiveTab("Reviews");
+                        document.getElementById("detail-tab-panel")?.scrollIntoView({ behavior: "smooth" });
+                      }}
+                    >
                       {reviewCount} {reviewCount === 1 ? "review" : "reviews"}
                     </a>
                   </>
@@ -576,7 +631,9 @@ function ProductDetailView({ productId }: { productId: string }) {
                       disabled={quantity <= 1 || isOutOfStock}
                       aria-label="Decrease quantity"
                     >
-                      −
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                        <path d="M5 12h14" />
+                      </svg>
                     </button>
                     <span aria-live="polite">{quantity}</span>
                     <button
@@ -585,33 +642,145 @@ function ProductDetailView({ productId }: { productId: string }) {
                       disabled={quantity >= maxQuantity || isOutOfStock}
                       aria-label="Increase quantity"
                     >
-                      +
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
                     </button>
                   </div>
                 </div>
               </div>
 
+              {guestCartPrompt && authStatus !== "authenticated" && (
+                <div
+                  role="alert"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    padding: "11px 14px",
+                    marginBottom: "12px",
+                    borderRadius: "10px",
+                    border: "1px solid #fdba74",
+                    background: "#fff7ed",
+                    color: "#9a3412",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>Silakan masuk terlebih dahulu untuk menambahkan produk ke keranjang atau membeli langsung.</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <Link
+                      href={`/login?next=${encodeURIComponent(`/products/${productId}`)}`}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        minHeight: "34px",
+                        padding: "0 14px",
+                        borderRadius: "999px",
+                        background: "#ea580c",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        textDecoration: "none",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Masuk Sekarang
+                    </Link>
+                    <Link
+                      href="/register"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        minHeight: "34px",
+                        padding: "0 12px",
+                        borderRadius: "999px",
+                        border: "1px solid #fdba74",
+                        background: "#ffffff",
+                        color: "#9a3412",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        textDecoration: "none",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Daftar
+                    </Link>
+                  </div>
+                </div>
+              )}
+
+              {isOwnShop && (
+                <div
+                  role="status"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                    padding: "10px 14px",
+                    marginBottom: "12px",
+                    borderRadius: "10px",
+                    border: "1px solid #fed7aa",
+                    background: "#fff7ed",
+                    color: "#9a3412",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>Ini produk toko Anda sendiri dan tidak dapat dibeli oleh akun pemilik toko.</span>
+                  <Link
+                    href="/merchant"
+                    style={{
+                      color: "#ea580c",
+                      fontWeight: 700,
+                      textDecoration: "underline",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Buka Merchant Panel
+                  </Link>
+                </div>
+              )}
+
               <div className="product-cta-group">
                 <button
                   type="button"
                   className="detail-add-cart"
-                  disabled={isOutOfStock || addingToCart}
+                  disabled={isOutOfStock || addingToCart || isOwnShop}
                   onClick={() => void handleAddToCart(false)}
                 >
-                  <Icon name="cart" size={19} /> {addingToCart ? "Adding..." : "Add to cart"}
+                  <Icon name="cart" size={19} />{" "}
+                  {isOwnShop ? "Produk toko Anda" : addingToCart ? "Adding..." : "Add to cart"}
                 </button>
                 <button
                   type="button"
                   className="detail-buy-now"
-                  disabled={isOutOfStock || addingToCart}
+                  disabled={isOutOfStock || addingToCart || isOwnShop}
                   onClick={() => void handleAddToCart(true)}
                 >
-                  Instant buy <span>↗</span>
+                  <span>Instant buy</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M7 17 17 7M7 7h10v10" />
+                  </svg>
                 </button>
                 <button
                   type="button"
                   className="detail-make-offer"
-                  onClick={() => setOfferOpen(true)}
+                  disabled={isOwnShop}
+                  onClick={() => {
+                    if (authStatus !== "authenticated") {
+                      setGuestCartPrompt(true);
+                      return;
+                    }
+                    setOfferError("");
+                    setOfferOpen(true);
+                  }}
                 >
                   <Icon name="tag" size={17} /> Make an offer
                 </button>
@@ -621,7 +790,16 @@ function ProductDetailView({ productId }: { productId: string }) {
                 <div className="detail-seller-avatar">{getInitials(sellerName)}</div>
                 <div className="detail-seller-info">
                   <div className="detail-seller-name">
-                    {sellerName}
+                    {sellerUsername ? (
+                      <Link
+                        href={`/profile?username=${encodeURIComponent(sellerUsername)}`}
+                        style={{ color: "inherit", textDecoration: "none" }}
+                      >
+                        {sellerName}
+                      </Link>
+                    ) : (
+                      sellerName
+                    )}
                     <Icon name="verified" size={15} />
                   </div>
                   <div className="detail-seller-meta">
@@ -641,9 +819,22 @@ function ProductDetailView({ productId }: { productId: string }) {
                     <span /> Protected by SocMark Escrow
                   </span>
                 </div>
-                <Link href="/products" className="detail-visit-shop no-underline">
-                  Browse catalog <span>↗</span>
-                </Link>
+                {sellerOwnerId && !isOwnShop ? (
+                  <Link
+                    href={`/chat?recipientId=${encodeURIComponent(sellerOwnerId)}&productId=${encodeURIComponent(product.id)}`}
+                    className="detail-visit-shop no-underline"
+                  >
+                    <span>Chat seller</span>
+                  </Link>
+                ) : isOwnShop ? (
+                  <Link href="/merchant" className="detail-visit-shop no-underline">
+                    <span>Merchant Panel</span>
+                  </Link>
+                ) : (
+                  <Link href="/products" className="detail-visit-shop no-underline">
+                    <span>Browse catalog</span>
+                  </Link>
+                )}
               </aside>
 
               <div className="detail-promise-row">
@@ -801,7 +992,7 @@ function ProductDetailView({ productId }: { productId: string }) {
               Send {sellerName} an offer for <strong>{productTitle}</strong>. They’ll get back to
               you soon.
             </p>
-            <form onSubmit={handleOfferSubmit}>
+            <form onSubmit={(event) => void handleOfferSubmit(event)}>
               <label htmlFor="offer-amount">Your offer</label>
               <div className="detail-offer-input">
                 <span>$</span>
@@ -818,6 +1009,7 @@ function ProductDetailView({ productId }: { productId: string }) {
                     setOfferAmount(event.target.value);
                     setOfferError("");
                   }}
+                  disabled={sendingOffer}
                   autoFocus
                   required
                 />
@@ -831,8 +1023,8 @@ function ProductDetailView({ productId }: { productId: string }) {
               <div className="detail-offer-reference">
                 Listed price <strong>{formatPrice(selectedPrice, currency)}</strong>
               </div>
-              <button type="submit" className="detail-add-cart">
-                Send offer
+              <button type="submit" className="detail-add-cart" disabled={sendingOffer}>
+                {sendingOffer ? "Sending offer..." : "Send offer via Chat"}
               </button>
               <button
                 type="button"

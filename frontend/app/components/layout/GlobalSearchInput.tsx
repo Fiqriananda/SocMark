@@ -37,9 +37,10 @@ export default function GlobalSearchInput() {
 }
 
 const QUICK_LINKS = [
-  { label: "Explore Shop", href: "/discover" },
-  { label: "Creators", href: "/creators" },
-  { label: "Live", href: "/live" },
+  { label: "Shop All Products", href: "/products" },
+  { label: "Discover Lookbooks", href: "/discover" },
+  { label: "My Orders & Escrow", href: "/orders" },
+  { label: "Messages & Offers", href: "/chat" },
 ];
 
 /** Mounted once in AppShell. Listens for Cmd/Ctrl+K and the openSearch event. */
@@ -82,7 +83,7 @@ export function SearchPalette() {
     event.preventDefault();
     const q = query.trim();
     if (!q) return;
-    router.push(`/discover?q=${encodeURIComponent(q)}`);
+    router.push(`/products?q=${encodeURIComponent(q)}`);
     close();
   };
 

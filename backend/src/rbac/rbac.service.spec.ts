@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RbacService } from './rbac.service.js';
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { EncryptionService } from '../common/crypto/encryption.service.js';
@@ -23,6 +23,7 @@ describe('RbacService', () => {
       },
       shop: {
         findUnique: vi.fn(),
+        update: vi.fn(),
       },
       creatorProfile: {
         upsert: vi.fn(),
@@ -160,6 +161,57 @@ describe('RbacService', () => {
       expect(result.kycId).toBe('kyc-123');
       expect(result.status).toBe('PENDING');
       expect(prisma.merchantKyc.create).toHaveBeenCalled();
+    });
+  });
+
+  describe('updateMerchantShop', () => {
+    it('updates merchant shop profile and slug when unique', async () => {
+      vi.spyOn(prisma.shop, 'findUnique')
+        .mockResolvedValueOnce({
+          id: 'shop-1',
+          ownerId: 'u1',
+          shopName: 'Old Store',
+          slug: 'old-store',
+        } as any)
+        .mockResolvedValueOnce(null);
+      vi.spyOn(prisma.shop, 'update').mockResolvedValue({
+        id: 'shop-1',
+        shopName: 'New Store',
+        slug: 'new-store',
+        description: 'Fresh bio',
+        logoUrl: null,
+        bannerUrl: null,
+        ratingAvg: 5,
+        reviewCount: 2,
+        createdAt: new Date(),
+      } as any);
+
+      const result = await service.updateMerchantShop('u1', {
+        shopName: 'New Store',
+        slug: 'new-store',
+        description: 'Fresh bio',
+      });
+
+      expect(result.shopName).toBe('New Store');
+      expect(result.slug).toBe('new-store');
+    });
+
+    it('throws ConflictException when slug belongs to another shop', async () => {
+      vi.spyOn(prisma.shop, 'findUnique')
+        .mockResolvedValueOnce({
+          id: 'shop-1',
+          ownerId: 'u1',
+          shopName: 'Old Store',
+          slug: 'old-store',
+        } as any)
+        .mockResolvedValueOnce({
+          id: 'shop-other',
+          slug: 'taken-slug',
+        } as any);
+
+      await expect(
+        service.updateMerchantShop('u1', { slug: 'taken-slug' }),
+      ).rejects.toThrow(ConflictException);
     });
   });
 });

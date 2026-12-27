@@ -1,0 +1,860 @@
+"use client";
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import Footer from "../../components/Footer";
+import { useCart } from "../../context/CartContext";
+import { apiFetch } from "../../lib/api";
+import { Icon } from "./ProductDetailIcons";
+import type { ProductInfoTab } from "./productTypes";
+
+const infoTabs: ProductInfoTab[] = ["Overview", "Specifications", "Reviews", "Shipping"];
+const FALLBACK_IMAGE =
+  "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=1200&q=80";
+
+function resolveImageUrl(url?: string | null): string | null {
+  const trimmed = url?.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("/")) {
+    return trimmed;
+  }
+  return null;
+}
+
+interface ApiProductImage {
+  id: string;
+  imageUrl: string;
+  altText?: string | null;
+  sortOrder?: number | null;
+}
+
+interface ApiProductVariant {
+  id: string;
+  sku?: string | null;
+  variantName: string;
+  attributes?: Record<string, string> | null;
+  priceAdjustment?: number | string | null;
+  inventoryQuantity: number;
+  isActive?: boolean | null;
+}
+
+interface ApiProductShop {
+  id: string;
+  shopName: string;
+  slug: string;
+  description?: string | null;
+  logoUrl?: string | null;
+  ratingAvg?: number | string | null;
+  reviewCount?: number | null;
+}
+
+interface ApiProductDetail {
+  id: string;
+  shopId: string;
+  title: string;
+  name?: string;
+  slug: string;
+  description: string;
+  condition?: string;
+  status: string;
+  basePrice: number | string;
+  currency?: string | null;
+  hasVariants?: boolean | null;
+  category?: { id: number; name: string; slug: string } | null;
+  images?: ApiProductImage[];
+  variants?: ApiProductVariant[];
+  shop?: ApiProductShop | null;
+}
+
+function formatPrice(amount: number, currency = "USD") {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: currency || "USD",
+      maximumFractionDigits: 2,
+    }).format(safe);
+  } catch {
+    return `$${safe.toFixed(2)}`;
+  }
+}
+
+function formatCondition(condition?: string) {
+  if (!condition) return "Brand new";
+  return condition
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+function getInitials(name: string) {
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "SM"
+  );
+}
+
+export default function ProductDetailPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="product-detail-page" aria-busy="true">
+          Loading product details...
+        </main>
+      }
+    >
+      <ProductDetailRoute />
+    </Suspense>
+  );
+}
+
+function ProductDetailRoute() {
+  const { id: productId } = useParams<{ id: string }>();
+  return <ProductDetailView key={productId} productId={productId} />;
+}
+
+function ProductDetailView({ productId }: { productId: string }) {
+  const router = useRouter();
+  const { addCartItem } = useCart();
+
+  const [product, setProduct] = useState<ApiProductDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notFound, setNotFound] = useState(false);
+
+  const [activeImage, setActiveImage] = useState(0);
+  const [selectedVariantId, setSelectedVariantId] = useState<string>("");
+  const [quantity, setQuantity] = useState(1);
+  const [activeTab, setActiveTab] = useState<ProductInfoTab>("Overview");
+  const [addingToCart, setAddingToCart] = useState(false);
+  const [offerOpen, setOfferOpen] = useState(false);
+  const [offerAmount, setOfferAmount] = useState("");
+  const [offerError, setOfferError] = useState("");
+  const [toast, setToast] = useState("");
+  const [isWishlisted, setIsWishlisted] = useState(false);
+
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadProduct() {
+      try {
+        const res = await apiFetch(`/api/v1/products/${encodeURIComponent(productId)}`);
+        const payload = (await res.json().catch(() => null)) as
+          | ApiProductDetail
+          | { message?: string | string[] }
+          | null;
+
+        if (cancelled) return;
+
+        if (res.status === 404) {
+          setNotFound(true);
+          setProduct(null);
+          setError("");
+          return;
+        }
+
+        if (!res.ok) {
+          const msg =
+            payload && "message" in payload
+              ? Array.isArray(payload.message)
+                ? payload.message.join(", ")
+                : payload.message
+              : `Failed to load product (${res.status})`;
+          throw new Error(msg || "Failed to load product details.");
+        }
+
+        const detail = payload as ApiProductDetail;
+        setProduct(detail);
+        setNotFound(false);
+        setError("");
+        setActiveImage(0);
+        setQuantity(1);
+
+        const activeVariants = (detail.variants ?? []).filter((v) => v.isActive !== false);
+        const firstInStock =
+          activeVariants.find((v) => (v.inventoryQuantity ?? 0) > 0) ?? activeVariants[0];
+        setSelectedVariantId(firstInStock?.id ?? "");
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Unable to load product details.");
+        setProduct(null);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void loadProduct();
+    return () => {
+      cancelled = true;
+    };
+  }, [productId, reloadNonce]);
+
+  const fetchProduct = useCallback(() => {
+    setLoading(true);
+    setError("");
+    setNotFound(false);
+    setReloadNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 3000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    if (!offerOpen) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setOfferOpen(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [offerOpen]);
+
+  const activeVariants = useMemo(
+    () => (product?.variants ?? []).filter((variant) => variant.isActive !== false),
+    [product],
+  );
+
+  const selectedVariant = useMemo(
+    () => activeVariants.find((variant) => variant.id === selectedVariantId) ?? null,
+    [activeVariants, selectedVariantId],
+  );
+
+  const images = useMemo(() => {
+    const urls = (product?.images ?? [])
+      .map((img) => resolveImageUrl(img.imageUrl))
+      .filter((url): url is string => Boolean(url));
+    return urls.length > 0 ? urls : [FALLBACK_IMAGE];
+  }, [product]);
+
+  const basePrice = Number(product?.basePrice ?? 0);
+  const priceAdjustment = Number(selectedVariant?.priceAdjustment ?? 0);
+  const selectedPrice =
+    (Number.isFinite(basePrice) ? basePrice : 0) +
+    (Number.isFinite(priceAdjustment) ? priceAdjustment : 0);
+  const currency = product?.currency || "USD";
+
+  const hasVariantList = activeVariants.length > 0;
+  const stock = hasVariantList ? (selectedVariant?.inventoryQuantity ?? 0) : null;
+  const isOutOfStock = stock !== null && stock <= 0;
+  const maxQuantity = stock !== null ? Math.max(1, stock) : 99;
+
+  async function handleAddToCart(redirectToCheckout = false) {
+    if (!product || isOutOfStock || addingToCart) return;
+
+    setAddingToCart(true);
+    try {
+      const res = await apiFetch("/api/v1/cart/items", {
+        method: "POST",
+        body: JSON.stringify({
+          productId: product.id,
+          ...(selectedVariant ? { variantId: selectedVariant.id } : {}),
+          quantity,
+        }),
+      });
+
+      const data = (await res.json().catch(() => null)) as
+        | { message?: string | string[] }
+        | null;
+
+      if (res.status === 401) {
+        setToast("Please sign in to add items to your cart.");
+        return;
+      }
+
+      if (!res.ok) {
+        const msg = Array.isArray(data?.message)
+          ? data.message.join(", ")
+          : data?.message || "Could not add item to cart.";
+        throw new Error(msg);
+      }
+
+      const productTitle = product.name || product.title;
+      addCartItem({
+        id: `${product.id}:${selectedVariant?.id ?? "default"}`,
+        productId: product.id,
+        title: productTitle,
+        unitPrice: selectedPrice,
+        image: images[0],
+        shopId: product.shop?.id ?? product.shopId,
+        shopName: product.shop?.shopName ?? "SocMark Shop",
+        officialStore: true,
+        variant: selectedVariant?.variantName ?? "Standard",
+        sourceCreator: product.shop?.shopName ?? "SocMark",
+        sourcePostId: 0,
+        quantity,
+      });
+
+      if (redirectToCheckout) {
+        router.push("/checkout");
+        return;
+      }
+
+      setToast(`${quantity} ${quantity === 1 ? "item" : "items"} added to your cart.`);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "Failed to add item to cart.");
+    } finally {
+      setAddingToCart(false);
+    }
+  }
+
+  function handleOfferSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!product) return;
+    const amount = Number(offerAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setOfferError("Enter a valid offer amount greater than zero.");
+      return;
+    }
+    if (amount >= selectedPrice) {
+      setOfferError("Your offer should be lower than the listed price.");
+      return;
+    }
+    setOfferOpen(false);
+    setOfferAmount("");
+    setOfferError("");
+    setToast(
+      `Your ${formatPrice(amount, currency)} offer was sent to ${product.shop?.shopName || "the seller"}.`,
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="detail-page-shell feed-page-body min-h-screen flex flex-col">
+        <main className="product-detail-page" aria-busy="true">
+          <div className="product-detail-container py-16 text-center text-sm text-[#6b7280]">
+            Loading product details...
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (notFound || error || !product) {
+    return (
+      <div className="detail-page-shell feed-page-body min-h-screen flex flex-col">
+        <main className="product-detail-page">
+          <div className="product-detail-container mx-auto max-w-xl py-16 text-center">
+            <h1 className="text-2xl font-bold text-[#111827]">
+              {notFound ? "Product not found" : "Unable to load product"}
+            </h1>
+            <p className="mt-2 text-sm text-[#6b7280]">
+              {notFound
+                ? "This product may have been archived or the link is no longer valid."
+                : error || "Something went wrong while fetching product details."}
+            </p>
+            <div className="mt-6 flex justify-center gap-3">
+              {!notFound && (
+                <button
+                  type="button"
+                  onClick={() => void fetchProduct()}
+                  className="rounded-lg bg-[#111827] px-4 py-2 text-sm font-semibold text-white"
+                >
+                  Retry
+                </button>
+              )}
+              <Link
+                href="/products"
+                className="rounded-lg border border-[#d1d5db] bg-white px-4 py-2 text-sm font-semibold text-[#111827] no-underline"
+              >
+                Back to all products
+              </Link>
+            </div>
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  const productTitle = product.name || product.title;
+  const categoryName = product.category?.name || "Catalog";
+  const sellerName = product.shop?.shopName || "SocMark Shop";
+  const sellerRating = Number(product.shop?.ratingAvg ?? 5).toFixed(1);
+  const reviewCount = product.shop?.reviewCount ?? 0;
+  const conditionLabel = formatCondition(product.condition);
+
+  return (
+    <div className="detail-page-shell feed-page-body min-h-screen flex flex-col">
+      <main className="product-detail-page">
+        <div className="product-detail-container">
+          <nav className="detail-breadcrumb" aria-label="Breadcrumb">
+            <Link href="/" aria-label="Home">
+              <Icon name="home" size={15} />
+            </Link>
+            <Icon name="chevron" size={14} />
+            <Link href="/products">{categoryName}</Link>
+            <Icon name="chevron" size={14} />
+            <span aria-current="page">{productTitle}</span>
+          </nav>
+
+          <div className="product-main-grid">
+            <section className="product-gallery-section" aria-label="Product images">
+              <div
+                className="detail-main-image"
+                role="img"
+                aria-label={`${productTitle}, image ${activeImage + 1}`}
+                style={{ backgroundImage: `url("${images[activeImage] ?? images[0]}")` }}
+              >
+                {images.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      className="detail-gallery-arrow previous"
+                      onClick={() =>
+                        setActiveImage((current) => (current - 1 + images.length) % images.length)
+                      }
+                      aria-label="Previous product image"
+                    >
+                      <Icon name="chevron" size={19} />
+                    </button>
+                    <button
+                      type="button"
+                      className="detail-gallery-arrow next"
+                      onClick={() => setActiveImage((current) => (current + 1) % images.length)}
+                      aria-label="Next product image"
+                    >
+                      <Icon name="chevron" size={19} />
+                    </button>
+                  </>
+                )}
+                <span className="detail-image-counter">
+                  {String(activeImage + 1).padStart(2, "0")}{" "}
+                  <span>/ {String(images.length).padStart(2, "0")}</span>
+                </span>
+                <span className="detail-image-brand">{sellerName}</span>
+              </div>
+              {images.length > 1 && (
+                <div className="detail-gallery-bottom">
+                  <div
+                    className="detail-thumbnail-strip"
+                    role="group"
+                    aria-label="Choose product image"
+                  >
+                    {images.map((image, index) => (
+                      <button
+                        key={`${image}-${index}`}
+                        type="button"
+                        className={`detail-thumbnail ${activeImage === index ? "active" : ""}`}
+                        style={{ backgroundImage: `url("${image}")` }}
+                        onClick={() => setActiveImage(index)}
+                        aria-label={`View product image ${index + 1}`}
+                        aria-pressed={activeImage === index}
+                      />
+                    ))}
+                  </div>
+                  <span className="detail-gallery-hint">Tap to explore</span>
+                </div>
+              )}
+            </section>
+
+            <section className="product-summary-section" aria-labelledby="product-title">
+              <div className="detail-product-kicker">
+                {sellerName} <span>•</span> {categoryName}
+              </div>
+              <div className="product-title-row">
+                <div>
+                  <span className="detail-condition-badge">
+                    <span />
+                    {conditionLabel}
+                  </span>
+                  <h1 id="product-title" className="product-title">
+                    {productTitle}
+                  </h1>
+                </div>
+                <button
+                  type="button"
+                  className={`detail-wishlist-button ${isWishlisted ? "active" : ""}`}
+                  onClick={() => {
+                    setIsWishlisted(!isWishlisted);
+                    setToast(
+                      isWishlisted ? "Removed from your saved items." : "Saved to your wishlist.",
+                    );
+                  }}
+                  aria-label={isWishlisted ? "Remove from wishlist" : "Add to wishlist"}
+                  aria-pressed={isWishlisted}
+                >
+                  <Icon name="heart" size={20} filled={isWishlisted} />
+                </button>
+              </div>
+              <div className="product-rating-meta">
+                {reviewCount > 0 ? (
+                  <>
+                    <span
+                      className="detail-rating-stars"
+                      aria-label={`${sellerRating} out of 5 stars`}
+                    >
+                      {[0, 1, 2, 3, 4].map((star) => (
+                        <Icon key={star} name="star" size={15} filled />
+                      ))}
+                    </span>
+                    <strong>{sellerRating}</strong>
+                    <span className="detail-rating-separator">·</span>
+                    <a href="#reviews">
+                      {reviewCount} {reviewCount === 1 ? "review" : "reviews"}
+                    </a>
+                  </>
+                ) : (
+                  <span>No reviews yet</span>
+                )}
+              </div>
+
+              <div className="product-price-box">
+                <div className="detail-price-line">
+                  <span className="current-price">{formatPrice(selectedPrice, currency)}</span>
+                </div>
+                <p>Taxes included. Shipping calculated at checkout.</p>
+              </div>
+
+              <div className="detail-selection-area">
+                {hasVariantList && (
+                  <div className="product-variants-wrapper">
+                    <div className="variant-group">
+                      <div className="detail-variant-heading">
+                        <span>Variant</span>
+                        <span className="detail-variant-selected">
+                          {selectedVariant?.variantName || "Select a variant"}
+                        </span>
+                      </div>
+                      <div className="detail-size-options">
+                        {activeVariants.map((variant) => {
+                          const unavailable = (variant.inventoryQuantity ?? 0) <= 0;
+                          const isSelected = variant.id === selectedVariantId;
+                          return (
+                            <button
+                              type="button"
+                              key={variant.id}
+                              className={`detail-size-option ${isSelected ? "active" : ""} ${
+                                unavailable ? "unavailable" : ""
+                              }`}
+                              onClick={() => {
+                                setSelectedVariantId(variant.id);
+                                setQuantity(1);
+                              }}
+                              aria-label={`${variant.variantName}${
+                                unavailable ? ", out of stock" : ""
+                              }`}
+                              aria-pressed={isSelected}
+                            >
+                              {variant.variantName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  className={`detail-stock-status ${isOutOfStock ? "out-of-stock" : ""}`}
+                  aria-live="polite"
+                >
+                  <span />
+                  {stock === null
+                    ? "In stock and ready to ship"
+                    : stock <= 0
+                      ? "Currently out of stock"
+                      : `${stock} ${stock === 1 ? "piece" : "pieces"} available`}
+                </div>
+
+                <div className="detail-quantity-row">
+                  <span>Quantity</span>
+                  <div className="detail-quantity-stepper">
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((current) => Math.max(1, current - 1))}
+                      disabled={quantity <= 1 || isOutOfStock}
+                      aria-label="Decrease quantity"
+                    >
+                      −
+                    </button>
+                    <span aria-live="polite">{quantity}</span>
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((current) => Math.min(maxQuantity, current + 1))}
+                      disabled={quantity >= maxQuantity || isOutOfStock}
+                      aria-label="Increase quantity"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="product-cta-group">
+                <button
+                  type="button"
+                  className="detail-add-cart"
+                  disabled={isOutOfStock || addingToCart}
+                  onClick={() => void handleAddToCart(false)}
+                >
+                  <Icon name="cart" size={19} /> {addingToCart ? "Adding..." : "Add to cart"}
+                </button>
+                <button
+                  type="button"
+                  className="detail-buy-now"
+                  disabled={isOutOfStock || addingToCart}
+                  onClick={() => void handleAddToCart(true)}
+                >
+                  Instant buy <span>↗</span>
+                </button>
+                <button
+                  type="button"
+                  className="detail-make-offer"
+                  onClick={() => setOfferOpen(true)}
+                >
+                  <Icon name="tag" size={17} /> Make an offer
+                </button>
+              </div>
+
+              <aside className="merchant-trust-card">
+                <div className="detail-seller-avatar">{getInitials(sellerName)}</div>
+                <div className="detail-seller-info">
+                  <div className="detail-seller-name">
+                    {sellerName}
+                    <Icon name="verified" size={15} />
+                  </div>
+                  <div className="detail-seller-meta">
+                    {reviewCount > 0 ? (
+                      <>
+                        <span>
+                          <Icon name="star" size={11} filled /> {sellerRating}
+                        </span>
+                        <span>·</span>
+                        {reviewCount} {reviewCount === 1 ? "review" : "reviews"}
+                      </>
+                    ) : (
+                      <span>New merchant · No reviews yet</span>
+                    )}
+                  </div>
+                  <span className="detail-seller-online">
+                    <span /> Protected by SocMark Escrow
+                  </span>
+                </div>
+                <Link href="/products" className="detail-visit-shop no-underline">
+                  Browse catalog <span>↗</span>
+                </Link>
+              </aside>
+
+              <div className="detail-promise-row">
+                <span>
+                  <Icon name="truck" size={17} /> Careful delivery
+                </span>
+                <span>
+                  <Icon name="check" size={17} /> Buyer protection
+                </span>
+              </div>
+            </section>
+          </div>
+
+          <section className="product-description-tabs" aria-label="Product information">
+            <nav className="detail-tab-headers" role="tablist" aria-label="Product details">
+              {infoTabs.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  id={`detail-tab-${tab.toLowerCase()}`}
+                  aria-selected={activeTab === tab}
+                  aria-controls="detail-tab-panel"
+                  className={activeTab === tab ? "active" : ""}
+                  onClick={() => setActiveTab(tab)}
+                >
+                  {tab}
+                  {tab === "Reviews" && <span>{reviewCount}</span>}
+                </button>
+              ))}
+            </nav>
+            <article
+              className="detail-tab-content"
+              id="detail-tab-panel"
+              role="tabpanel"
+              aria-labelledby={`detail-tab-${activeTab.toLowerCase()}`}
+            >
+              {activeTab === "Overview" && (
+                <div className="detail-overview-copy">
+                  <div>
+                    <span className="detail-tab-eyebrow">About this product</span>
+                    <h2>{productTitle}</h2>
+                    <p>{product.description}</p>
+                  </div>
+                  <ul>
+                    <li>
+                      <Icon name="check" size={16} /> Sold directly by verified merchant {sellerName}
+                    </li>
+                    <li>
+                      <Icon name="check" size={16} /> Live inventory synced from merchant catalog
+                    </li>
+                    <li>
+                      <Icon name="check" size={16} /> Secure checkout with SocMark escrow protection
+                    </li>
+                  </ul>
+                </div>
+              )}
+              {activeTab === "Specifications" && (
+                <div className="detail-spec-list">
+                  <div>
+                    <span>Shop</span>
+                    <strong>{sellerName}</strong>
+                  </div>
+                  <div>
+                    <span>Condition</span>
+                    <strong>{conditionLabel}</strong>
+                  </div>
+                  <div>
+                    <span>Category</span>
+                    <strong>{categoryName}</strong>
+                  </div>
+                  {selectedVariant?.sku && (
+                    <div>
+                      <span>SKU</span>
+                      <strong>{selectedVariant.sku}</strong>
+                    </div>
+                  )}
+                  {hasVariantList && (
+                    <div>
+                      <span>Available variants</span>
+                      <strong>{activeVariants.map((v) => v.variantName).join(", ")}</strong>
+                    </div>
+                  )}
+                </div>
+              )}
+              {activeTab === "Reviews" && (
+                <div className="detail-reviews-summary" id="reviews">
+                  {reviewCount > 0 ? (
+                    <div className="detail-review-score">
+                      {sellerRating}
+                      <span>
+                        {[0, 1, 2, 3, 4].map((star) => (
+                          <Icon key={star} name="star" size={12} filled />
+                        ))}
+                      </span>
+                      <small>
+                        Shop rating across {reviewCount} {reviewCount === 1 ? "review" : "reviews"}
+                      </small>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-[#6b7280]">
+                      No reviews yet. Be the first to review this product after your order is delivered.
+                    </p>
+                  )}
+                </div>
+              )}
+              {activeTab === "Shipping" && (
+                <div className="detail-shipping-copy">
+                  <span className="detail-shipping-icon">
+                    <Icon name="truck" size={22} />
+                  </span>
+                  <div>
+                    <h2>On its way to you, with care.</h2>
+                    <p>
+                      Fulfilled by {sellerName}. Exact delivery options and shipping costs are
+                      calculated at checkout. Every order is covered by SocMark escrow buyer
+                      protection.
+                    </p>
+                    <span>Usually dispatched within 1–2 business days</span>
+                  </div>
+                </div>
+              )}
+            </article>
+          </section>
+        </div>
+      </main>
+
+      {offerOpen && (
+        <div
+          className="detail-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setOfferOpen(false);
+          }}
+        >
+          <section
+            className="detail-offer-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="offer-title"
+          >
+            <button
+              className="detail-modal-close"
+              type="button"
+              aria-label="Close offer dialog"
+              onClick={() => setOfferOpen(false)}
+            >
+              <Icon name="close" size={18} />
+            </button>
+            <span className="detail-offer-icon">
+              <Icon name="tag" size={21} />
+            </span>
+            <span className="detail-section-eyebrow">A little room to negotiate</span>
+            <h2 id="offer-title">Make an offer</h2>
+            <p>
+              Send {sellerName} an offer for <strong>{productTitle}</strong>. They’ll get back to
+              you soon.
+            </p>
+            <form onSubmit={handleOfferSubmit}>
+              <label htmlFor="offer-amount">Your offer</label>
+              <div className="detail-offer-input">
+                <span>$</span>
+                <input
+                  id="offer-amount"
+                  type="number"
+                  inputMode="decimal"
+                  min="0.01"
+                  max={Math.max(0.01, selectedPrice - 0.01).toFixed(2)}
+                  step="0.01"
+                  placeholder="0.00"
+                  value={offerAmount}
+                  onChange={(event) => {
+                    setOfferAmount(event.target.value);
+                    setOfferError("");
+                  }}
+                  autoFocus
+                  required
+                />
+                <span>{currency}</span>
+              </div>
+              {offerError && (
+                <p className="detail-offer-error" role="alert">
+                  {offerError}
+                </p>
+              )}
+              <div className="detail-offer-reference">
+                Listed price <strong>{formatPrice(selectedPrice, currency)}</strong>
+              </div>
+              <button type="submit" className="detail-add-cart">
+                Send offer
+              </button>
+              <button
+                type="button"
+                className="detail-cancel-offer"
+                onClick={() => setOfferOpen(false)}
+              >
+                Maybe later
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {toast && (
+        <div className="detail-toast" role="status">
+          <span>
+            <Icon name="check" size={16} />
+          </span>
+          {toast}
+        </div>
+      )}
+      <Footer />
+    </div>
+  );
+}

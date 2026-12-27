@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Footer from "../components/Footer";
 import { useAuth } from "../context/AuthContext";
 import { aiBotSellerAssist, apiFetch } from "../lib/api";
@@ -88,7 +89,7 @@ function formatPrice(amount: number | string, currency = "USD") {
   }
 }
 
-export default function ProductsPage() {
+function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
   const { status: authStatus, activeRole } = useAuth();
   const isMerchant = authStatus === "authenticated" && activeRole === "merchant";
 
@@ -110,9 +111,20 @@ export default function ProductsPage() {
   const [toast, setToast] = useState("");
 
   const [activeCategory, setActiveCategory] = useState("All");
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [search, setSearch] = useState(initialQuery);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialQuery.trim());
   const [sortOrder, setSortOrder] = useState<SortOrder>("latest");
+
+  useEffect(() => {
+    if (!showAddModal) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !creating) {
+        setShowAddModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAddModal, creating]);
   const [isSortOpen, setIsSortOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const sortContainerRef = useRef<HTMLDivElement>(null);
@@ -347,6 +359,7 @@ export default function ProductsPage() {
         throw new Error(msg || "Failed to create product.");
       }
 
+      const createdStatus = newStatus;
       setShowAddModal(false);
       setNewName("");
       setNewPrice("");
@@ -354,7 +367,11 @@ export default function ProductsPage() {
       setNewImageUrl("");
       setNewDescription("");
       setNewStatus("active");
-      setToast(`Product "${trimmedName}" published.`);
+      setToast(
+        createdStatus === "draft"
+          ? `Product "${trimmedName}" saved as draft.`
+          : `Product "${trimmedName}" published.`,
+      );
       void fetchProducts();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Failed to create product.");
@@ -586,7 +603,17 @@ export default function ProductsPage() {
                     <p className="all-products-rating">
                       {reviewCount > 0 ? (
                         <>
-                          <span aria-hidden="true">★</span> {rating} · {reviewCount}{" "}
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="currentColor"
+                            aria-hidden="true"
+                            style={{ display: "inline-block", verticalAlign: "-2px", marginRight: "3px" }}
+                          >
+                            <path d="M12 2.5 15 8.5l6.6.9-4.8 4.7 1.1 6.6L12 17.5 6.1 20.7l1.1-6.6-4.8-4.7 6.6-.9Z" />
+                          </svg>
+                          {rating} · {reviewCount}{" "}
                           {reviewCount === 1 ? "review" : "reviews"}
                         </>
                       ) : (
@@ -808,5 +835,19 @@ export default function ProductsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function ProductsRoute() {
+  const searchParams = useSearchParams();
+  const initialQuery = searchParams.get("q") ?? "";
+  return <ProductsPageContent key={initialQuery} initialQuery={initialQuery} />;
+}
+
+export default function ProductsPage() {
+  return (
+    <Suspense fallback={<div className="feed-page-body min-h-screen" />}>
+      <ProductsRoute />
+    </Suspense>
   );
 }

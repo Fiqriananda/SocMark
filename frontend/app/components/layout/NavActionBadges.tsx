@@ -68,8 +68,8 @@ export default function NavActionBadges({
     },
     {
       id: "gn-action-messages",
-      href: "/messages",
-      label: "Messages",
+      href: "/chat",
+      label: "Chat",
       count: messageCount,
       bump: false,
       noun: "pesan belum dibaca",
@@ -81,16 +81,16 @@ export default function NavActionBadges({
       ),
     },
     {
-      id: "gn-action-notifications",
-      href: "/notifications",
-      label: "Notifications",
+      id: "gn-action-orders",
+      href: "/orders",
+      label: "Orders",
       count: notificationCount,
       bump: false,
-      noun: "notifikasi baru",
+      noun: "pesanan aktif",
       icon: (
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M18 9a6 6 0 0 0-12 0c0 7-2.5 7-2.5 8.5h17C20.5 16 18 16 18 9Z" />
-          <path d="M10 20h4" />
+          <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" />
+          <path d="m12 12 8-4.5M12 12v9M12 12 4 7.5" />
         </svg>
       ),
     },

@@ -6,6 +6,7 @@ import { useCallback, useRef, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
 import { canCreate, ROLE_META, ROLE_ORDER } from "../../lib/roles";
+import { decodeJwt, readStorage, STORAGE_KEYS } from "../../lib/session";
 import { useDismiss } from "../../lib/useDismiss";
 import { CountBadge } from "./NavActionBadges";
 
@@ -22,13 +23,17 @@ export default function MobileBottomDock() {
   useDismiss(sheetRef, sheetOpen, closeSheet);
 
   const createEnabled = status === "authenticated" && canCreate(activeRole);
-  const createHref = ROLE_META[activeRole].workspace?.href ?? "#";
+  const createHref = ROLE_META[activeRole].workspace?.href ?? "/products";
   const inboxCount = unreadMessages + unreadNotifications;
 
   const isFeed = pathname === "/" || pathname.startsWith("/feed");
-  const isShop = pathname.startsWith("/discover");
-  const isInbox = pathname.startsWith("/messages") || pathname.startsWith("/notifications");
-  const isMe = pathname.startsWith("/profile") || sheetOpen;
+  const isShop = pathname.startsWith("/products") || pathname.startsWith("/discover");
+  const isInbox = pathname.startsWith("/chat");
+  const isMe = pathname.startsWith("/profile") || pathname.startsWith("/orders") || sheetOpen;
+  const token = status === "authenticated" ? readStorage(STORAGE_KEYS.token) : null;
+  const claims = token ? decodeJwt<{ role?: string; roles?: string[] }>(token) : null;
+  const isAdmin =
+    claims?.role === "admin" || (Array.isArray(claims?.roles) && claims.roles.includes("ADMIN"));
 
   const handleSwitch = async (role: typeof activeRole) => {
     setError(null);
@@ -86,9 +91,25 @@ export default function MobileBottomDock() {
                 <Link href="/profile" className="gn-menu-item" onClick={closeSheet}>
                   Profil Saya
                 </Link>
-                <Link href="/settings" className="gn-menu-item" onClick={closeSheet}>
-                  Pengaturan Akun
+                <Link href="/profile?tab=settings" className="gn-menu-item" onClick={closeSheet}>
+                  Edit Profil &amp; Pengaturan
                 </Link>
+                <Link href="/orders" className="gn-menu-item" onClick={closeSheet}>
+                  Pesanan Saya
+                </Link>
+                <Link href="/discover" className="gn-menu-item" onClick={closeSheet}>
+                  Explore
+                </Link>
+                {user.roles.includes("merchant") && (
+                  <Link href="/merchant" className="gn-menu-item" onClick={closeSheet}>
+                    Merchant Panel
+                  </Link>
+                )}
+                {isAdmin && (
+                  <Link href="/admin" className="gn-menu-item" onClick={closeSheet}>
+                    Admin Panel
+                  </Link>
+                )}
                 {!user.roles.includes("merchant") && (
                   <Link href="/onboarding?tab=merchant" className="gn-popover-link" onClick={closeSheet}>
                     Daftar Jadi Merchant Resmi (KYC)
@@ -130,28 +151,22 @@ export default function MobileBottomDock() {
         <Link href="/" className={`gn-dock-item${isFeed ? " is-active" : ""}`} aria-current={isFeed ? "page" : undefined}>
           Feed
         </Link>
-        <Link href="/discover" className={`gn-dock-item${isShop ? " is-active" : ""}`} aria-current={isShop ? "page" : undefined}>
+        <Link href="/products" className={`gn-dock-item${isShop ? " is-active" : ""}`} aria-current={isShop ? "page" : undefined}>
           Shop
         </Link>
 
         {createEnabled ? (
           <Link href={createHref} className="gn-dock-create">
-            Create
+            {activeRole === "merchant" ? "Merchant" : "Studio"}
           </Link>
         ) : (
-          <button
-            type="button"
-            className="gn-dock-create"
-            disabled
-            aria-disabled="true"
-            title="Hanya untuk Creator dan Merchant"
-          >
-            Create
-          </button>
+          <Link href="/orders" className={`gn-dock-item${pathname.startsWith("/orders") ? " is-active" : ""}`}>
+            Orders
+          </Link>
         )}
 
-        <Link href="/messages" className={`gn-dock-item${isInbox ? " is-active" : ""}`} aria-current={isInbox ? "page" : undefined}>
-          <span>Inbox</span>
+        <Link href="/chat" className={`gn-dock-item${isInbox ? " is-active" : ""}`} aria-current={isInbox ? "page" : undefined}>
+          <span>Chat</span>
           <CountBadge count={inboxCount} />
         </Link>
         <button

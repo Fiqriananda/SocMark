@@ -2,16 +2,23 @@
 
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import AuthShowcase from '../components/AuthShowcase';
 import AlertBanner from '../components/AlertBanner';
 import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../lib/api';
 
-export default function LoginPage() {
+function resolveSafeNextPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/profile';
+  return raw;
+}
+
+function LoginPageInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const nextPath = resolveSafeNextPath(searchParams.get('next'));
   const { login } = useAuth();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -40,7 +47,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       await login(identifier.trim(), password);
-      router.push('/profile');
+      router.push(nextPath);
     } catch (err) {
       setError(
         err instanceof ApiError && err.status === 401 ?
@@ -195,12 +202,6 @@ export default function LoginPage() {
               </Link>
             </div>
 
-            {error && (
-              <p role="alert" style={{ color: "#dc2626", fontSize: "0.8125rem", marginBottom: "0.75rem" }}>
-                {error}
-              </p>
-            )}
-
             <button type="submit" className="btn-continue" disabled={loading}>
               {loading ? "Signing in..." : "Continue"}
             </button>
@@ -213,13 +214,20 @@ export default function LoginPage() {
 
         <footer className='auth-bottom-terms'>
           <p>
-            By continuing, you agree to our <a href='#'>Terms of Service</a> and{' '}
-            <a href='#'>Privacy Policy</a>.
+            By continuing, you agree to the SocMark Terms of Service and Privacy Policy.
           </p>
         </footer>
       </article>
 
       <AuthShowcase />
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<main className='auth-page' />}>
+      <LoginPageInner />
+    </Suspense>
   );
 }

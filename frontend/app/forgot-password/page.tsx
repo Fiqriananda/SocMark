@@ -134,8 +134,7 @@ export default function ForgotPasswordPage() {
 
         <footer className='auth-bottom-terms'>
           <p>
-            By continuing, you agree to our <a href='#'>Terms of Service</a> and{' '}
-            <a href='#'>Privacy Policy</a>.
+            By continuing, you agree to the SocMark Terms of Service and Privacy Policy.
           </p>
         </footer>
       </article>

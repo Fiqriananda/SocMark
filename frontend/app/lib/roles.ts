@@ -33,8 +33,8 @@ export const ROLE_META: Record<ActiveRole, RoleMeta> = {
     apiRole: "CONTENT_CREATOR",
     pillLabel: "Creator Studio",
     description: "Posting konten dan kelola komunitas",
-    dotColor: "#7c3aed",
-    workspace: { label: "Studio Posting", href: "/studio" },
+    dotColor: "#ea580c",
+    workspace: { label: "Feed Studio", href: "/feed" },
   },
   merchant: {
     id: "merchant",
@@ -42,7 +42,7 @@ export const ROLE_META: Record<ActiveRole, RoleMeta> = {
     pillLabel: "Merchant Store",
     description: "Kelola etalase, produk, dan pesanan",
     dotColor: "#059669",
-    workspace: { label: "Kelola Toko", href: "/merchant" },
+    workspace: { label: "Merchant Panel", href: "/merchant" },
   },
 };
 

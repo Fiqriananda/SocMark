@@ -81,6 +81,7 @@ describe('OrdersService', () => {
   let orderFindUniqueOrThrow: ReturnType<typeof vi.fn>;
   let orderUpdateMany: ReturnType<typeof vi.fn>;
   let escrowUpdate: ReturnType<typeof vi.fn>;
+  let variantUpdate: ReturnType<typeof vi.fn>;
   let transactionMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -90,6 +91,7 @@ describe('OrdersService', () => {
     orderFindUniqueOrThrow = vi.fn();
     orderUpdateMany = vi.fn();
     escrowUpdate = vi.fn();
+    variantUpdate = vi.fn();
     transactionMock = vi.fn(async (callback: (tx: any) => Promise<any>) =>
       callback({
         order: {
@@ -97,6 +99,7 @@ describe('OrdersService', () => {
           findUniqueOrThrow: orderFindUniqueOrThrow,
         },
         escrowTransaction: { update: escrowUpdate },
+        productVariant: { update: variantUpdate },
       }),
     );
 
@@ -510,6 +513,112 @@ describe('OrdersService', () => {
           reason: 'a'.repeat(1001),
         }),
       ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('updateOrderStatus', () => {
+    it('transitions paid order to processing for shop owner', async () => {
+      orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.paid }));
+      orderUpdateMany.mockResolvedValue({ count: 1 });
+      orderFindUniqueOrThrow.mockResolvedValue(makeOrder({ status: OrderStatus.processing }));
+
+      const result = await service.updateOrderStatus('merchant-1', 'SOC-2026-9081', {
+        status: OrderStatus.processing,
+      });
+
+      expect(result.status).toBe(OrderStatus.processing);
+      expect(orderUpdateMany).toHaveBeenCalledWith({
+        where: { id: '11111111-1111-4111-8111-111111111111', status: OrderStatus.paid },
+        data: { status: OrderStatus.processing },
+      });
+    });
+
+    it('restores variant stock and marks escrow refunded when cancelling order', async () => {
+      orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.paid }));
+      orderUpdateMany.mockResolvedValue({ count: 1 });
+      orderFindUniqueOrThrow.mockResolvedValue(
+        makeOrder({
+          status: OrderStatus.cancelled,
+          escrowTransaction: {
+            ...makeOrder().escrowTransaction,
+            paymentStatus: PaymentStatus.refunded,
+          },
+        }),
+      );
+
+      const result = await service.updateOrderStatus('merchant-1', 'SOC-2026-9081', {
+        status: OrderStatus.cancelled,
+      });
+
+      expect(result.status).toBe(OrderStatus.cancelled);
+      expect(variantUpdate).toHaveBeenCalledWith({
+        where: { id: 'var-1' },
+        data: { inventoryQuantity: { increment: 1 } },
+      });
+      expect(escrowUpdate).toHaveBeenCalledWith({
+        where: { orderId: '11111111-1111-4111-8111-111111111111' },
+        data: {
+          paymentStatus: PaymentStatus.refunded,
+          payoutReleaseDue: null,
+          releasedAt: null,
+        },
+      });
+    });
+
+    it('rejects shipped transition without carrier and tracking number', async () => {
+      orderFindUnique.mockResolvedValue(
+        makeOrder({
+          status: OrderStatus.processing,
+          shippingCarrier: null,
+          trackingNumber: null,
+        }),
+      );
+
+      await expect(
+        service.updateOrderStatus('merchant-1', 'SOC-2026-9081', {
+          status: OrderStatus.shipped,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects invalid transition from paid directly to completed', async () => {
+      orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.paid }));
+
+      await expect(
+        service.updateOrderStatus('merchant-1', 'SOC-2026-9081', {
+          status: OrderStatus.completed,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws ForbiddenException when non-owner tries to update status', async () => {
+      orderFindUnique.mockResolvedValue(makeOrder({ status: OrderStatus.paid }));
+
+      await expect(
+        service.updateOrderStatus('other-user', 'SOC-2026-9081', {
+          status: OrderStatus.processing,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('bulk updates multiple orders and reports updated vs failed counts', async () => {
+      orderFindUnique
+        .mockResolvedValueOnce(makeOrder({ id: 'o1', status: OrderStatus.paid }))
+        .mockResolvedValueOnce(makeOrder({ id: 'o2', status: OrderStatus.completed }));
+      orderUpdateMany.mockResolvedValue({ count: 1 });
+      orderFindUniqueOrThrow.mockResolvedValue(
+        makeOrder({ id: 'o1', status: OrderStatus.processing }),
+      );
+
+      const res = await service.bulkUpdateOrderStatus('merchant-1', {
+        orderIds: ['o1', 'o2'],
+        status: OrderStatus.processing,
+      });
+
+      expect(res.updatedCount).toBe(1);
+      expect(res.failedCount).toBe(1);
+      expect(res.results[0].ok).toBe(true);
+      expect(res.results[1].ok).toBe(false);
     });
   });
 });

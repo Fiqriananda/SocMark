@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Footer from "../components/Footer";
 import { useAuth } from "../context/AuthContext";
@@ -167,7 +168,8 @@ function kycClass(status: KycStatus): string {
 }
 
 export default function AdminPage() {
-  const { status: authStatus, user: sessionUser } = useAuth();
+  const router = useRouter();
+  const { status: authStatus, user: sessionUser, logout } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>("users");
   const [adminCheckStatus, setAdminCheckStatus] = useState<"checking" | "allowed" | "denied">("checking");
   const [adminCheckNonce, setAdminCheckNonce] = useState(0);
@@ -679,17 +681,32 @@ export default function AdminPage() {
               {sessionUser ? ` Signed in as @${sessionUser.username}.` : ""}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              fetchStats();
-              if (activeTab === "users") fetchUsers();
-              if (activeTab === "kyc") fetchKyc();
-            }}
-            className="admin-btn-secondary"
-          >
-            Refresh data
-          </button>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.5rem" }}>
+            <Link href="/" className="admin-btn-secondary" style={{ textDecoration: "none" }}>
+              Back to Store
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                fetchStats();
+                if (activeTab === "users") fetchUsers();
+                if (activeTab === "kyc") fetchKyc();
+              }}
+              className="admin-btn-secondary"
+            >
+              Refresh data
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                logout();
+                router.push("/login");
+              }}
+              className="admin-btn-danger"
+            >
+              Sign out
+            </button>
+          </div>
         </header>
 
         {statsError && (

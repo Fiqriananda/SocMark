@@ -17,6 +17,97 @@ import {
 /* Avatar: image when the user has one, otherwise a letter badge       */
 /* ------------------------------------------------------------------ */
 
+const BROKEN_STORAGE_HOST = "storage.socmark.id";
+const DEFAULT_MEDIA_FALLBACK = "/images/cover.jpg";
+
+export function SafeMediaImage({
+  src,
+  fallbackSrc,
+  alt,
+  className,
+  fallbackLabel,
+  loading = "lazy",
+}: {
+  src: string;
+  fallbackSrc?: string;
+  alt: string;
+  className?: string;
+  fallbackLabel?: string;
+  loading?: "lazy" | "eager";
+}) {
+  const initialPrimary = src && !src.includes(BROKEN_STORAGE_HOST) ? src : "";
+  const initialSecondary =
+    fallbackSrc && !fallbackSrc.includes(BROKEN_STORAGE_HOST) ? fallbackSrc : "";
+  const [stage, setStage] = useState<"primary" | "secondary" | "failed">(() => {
+    if (initialPrimary) return "primary";
+    if (initialSecondary) return "secondary";
+    return "failed";
+  });
+
+  const activeSrc =
+    stage === "primary"
+      ? initialPrimary || DEFAULT_MEDIA_FALLBACK
+      : stage === "secondary"
+        ? initialSecondary || DEFAULT_MEDIA_FALLBACK
+        : "";
+
+  if (stage === "failed" || !activeSrc) {
+    return (
+      <div
+        className={className}
+        role="img"
+        aria-label={alt}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: "8px",
+          minHeight: "220px",
+          padding: "24px 16px",
+          background: "linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #7c2d12 100%)",
+          color: "#f8fafc",
+          textAlign: "center",
+        }}
+      >
+        <svg
+          width="32"
+          height="32"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none" />
+        </svg>
+        <span style={{ fontSize: "12px", fontWeight: 600, opacity: 0.92, maxWidth: "220px" }}>
+          {fallbackLabel || alt}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      className={className}
+      src={activeSrc}
+      alt={alt}
+      loading={loading}
+      onError={() => {
+        if (stage === "primary" && initialSecondary && initialSecondary !== initialPrimary) {
+          setStage("secondary");
+        } else {
+          setStage("failed");
+        }
+      }}
+    />
+  );
+}
+
 export function Avatar({
   avatarUrl,
   label,
@@ -64,9 +155,13 @@ export interface Notice {
 export function NoticeBar({
   notice,
   onClose,
+  floating = false,
+  loginHref = "/login",
 }: {
   notice: Notice;
   onClose: () => void;
+  floating?: boolean;
+  loginHref?: string;
 }) {
   return (
     <div
@@ -76,20 +171,47 @@ export function NoticeBar({
         alignItems: "center",
         gap: "12px",
         flexWrap: "wrap",
-        padding: "10px 14px",
-        margin: "0 0 12px",
-        borderRadius: "10px",
-        border: notice.needsLogin ? "1px solid #fed7aa" : "1px solid #fecaca",
+        padding: "11px 16px",
+        margin: floating ? 0 : "0 0 12px",
+        borderRadius: "12px",
+        border: notice.needsLogin ? "1px solid #fdba74" : "1px solid #fecaca",
         background: notice.needsLogin ? "#fff7ed" : "#fef2f2",
         color: notice.needsLogin ? "#9a3412" : "#991b1b",
         fontSize: "13px",
         fontWeight: 600,
+        ...(floating
+          ? {
+              position: "fixed",
+              left: "50%",
+              bottom: "5.25rem",
+              transform: "translateX(-50%)",
+              zIndex: 85,
+              width: "min(calc(100% - 1.5rem), 520px)",
+              boxShadow: "0 14px 32px -8px rgba(15, 23, 42, 0.25)",
+            }
+          : {}),
       }}
     >
       <span style={{ flex: 1, minWidth: 0 }}>{notice.message}</span>
       {notice.needsLogin && (
-        <Link href="/login" style={{ fontWeight: 700, color: "#ea580c" }}>
-          Masuk
+        <Link
+          href={loginHref}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            minHeight: "34px",
+            padding: "0 14px",
+            borderRadius: "999px",
+            background: "#ea580c",
+            color: "#ffffff",
+            fontWeight: 700,
+            fontSize: "12px",
+            textDecoration: "none",
+            whiteSpace: "nowrap",
+          }}
+        >
+          Masuk Sekarang
         </Link>
       )}
       <button
@@ -101,10 +223,25 @@ export function NoticeBar({
           background: "transparent",
           color: "inherit",
           cursor: "pointer",
-          fontSize: "16px",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: "32px",
+          height: "32px",
         }}
       >
-        ×
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
       </button>
     </div>
   );
@@ -149,10 +286,24 @@ export function ProductPins({
               fontWeight: 700,
               lineHeight: 1,
               cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
               boxShadow: "0 2px 6px rgba(0, 0, 0, 0.35)",
             }}
           >
-            +
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.8"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M12 5v14M5 12h14" />
+            </svg>
           </button>
         );
       })}
@@ -167,7 +318,7 @@ export function ProductPins({
 interface Message {
   productId: string;
   text: string;
-  tone: "success" | "error";
+  tone: "success" | "error" | "auth";
 }
 
 export function ProductQuickView({
@@ -175,17 +326,18 @@ export function ProductQuickView({
   products,
   activeProductId,
   onSelect,
-  onRequireLogin,
   showHeading = true,
+  showProductList = true,
 }: {
   postId: string;
   products: TaggedProduct[];
   activeProductId: string | null;
   onSelect: (productId: string) => void;
-  onRequireLogin: () => void;
+  onRequireLogin?: () => void;
   showHeading?: boolean;
+  showProductList?: boolean;
 }) {
-  const { status } = useAuth();
+  const { status, user } = useAuth();
   const { addToCart } = useCart();
   const [quickView, setQuickView] = useState<QuickViewData | null>(null);
   const [variantChoice, setVariantChoice] = useState<{
@@ -237,11 +389,18 @@ export function ProductQuickView({
     loaded?.variants.find((variant) => variant.id === selectedVariantId) ??
     null;
   const outOfStock = selectedVariant ? selectedVariant.stock < 1 : false;
+  const isOwnProduct = Boolean(
+    user?.id && loaded?.store.ownerId && loaded.store.ownerId === user.id,
+  );
 
   const handleAdd = async () => {
-    if (!loaded || !selectedVariant || adding) return;
+    if (!loaded || !selectedVariant || adding || isOwnProduct) return;
     if (status !== "authenticated") {
-      onRequireLogin();
+      setMessage({
+        productId: loaded.id,
+        text: "Silakan masuk terlebih dahulu untuk menambahkan produk ke keranjang.",
+        tone: "auth",
+      });
       return;
     }
     setAdding(true);
@@ -261,7 +420,11 @@ export function ProductQuickView({
       });
     } catch (error) {
       if (isAuthError(error)) {
-        onRequireLogin();
+        setMessage({
+          productId: loaded.id,
+          text: "Sesi berakhir. Masuk kembali untuk menambahkan produk ke keranjang.",
+          tone: "auth",
+        });
       } else {
         setMessage({
           productId: loaded.id,
@@ -282,64 +445,65 @@ export function ProductQuickView({
       {showHeading && (
         <p className="modal-comments-label">Produk di postingan ini</p>
       )}
-      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-        {products.map((tag) => {
-          const active = tag.product.id === activeProductId;
-          return (
-            <button
-              key={tag.tagId}
-              type="button"
-              onClick={() => onSelect(tag.product.id)}
-              aria-pressed={active}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "12px",
-                padding: "10px",
-                textAlign: "left",
-                cursor: "pointer",
-                borderRadius: "10px",
-                border: active ? "1px solid #ea580c" : "1px solid #e5e7eb",
-                background: active ? "#fff7ed" : "#f9fafb",
-                color: "inherit",
-              }}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={tag.product.thumbnail || "/images/post-1.jpg"}
-                alt={tag.product.name}
+      {showProductList && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          {products.map((tag) => {
+            const active = tag.product.id === activeProductId;
+            return (
+              <button
+                key={tag.tagId}
+                type="button"
+                onClick={() => onSelect(tag.product.id)}
+                aria-pressed={active}
                 style={{
-                  width: "50px",
-                  height: "50px",
-                  borderRadius: "8px",
-                  objectFit: "cover",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "12px",
+                  padding: "10px",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  borderRadius: "10px",
+                  border: active ? "1px solid #ea580c" : "1px solid #e5e7eb",
+                  background: active ? "#fff7ed" : "#f9fafb",
+                  color: "inherit",
                 }}
-              />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div
-                  style={{
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {tag.product.name}
-                </div>
-                <div style={{ fontSize: "11px", color: "#6b7280" }}>
-                  {tag.product.storeName}
-                </div>
-              </div>
-              <span
-                style={{ fontSize: "13px", fontWeight: 700, color: "#059669" }}
               >
-                {formatPrice(tag.product.basePrice)}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+                <img
+                  src={tag.product.thumbnail || "/images/post-1.jpg"}
+                  alt={tag.product.name}
+                  style={{
+                    width: "50px",
+                    height: "50px",
+                    borderRadius: "8px",
+                    objectFit: "cover",
+                  }}
+                />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {tag.product.name}
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#6b7280" }}>
+                    {tag.product.storeName}
+                  </div>
+                </div>
+                <span
+                  style={{ fontSize: "13px", fontWeight: 700, color: "#059669" }}
+                >
+                  {formatPrice(tag.product.basePrice)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {activeProductId && (
         <div
@@ -423,30 +587,89 @@ export function ProductQuickView({
                 </span>
               </div>
 
-              <button
-                type="button"
-                className="modal-add-cart-button"
-                onClick={handleAdd}
-                disabled={adding || outOfStock}
-              >
-                {adding
-                  ? "Menambahkan…"
-                  : `Tambah ke keranjang · ${formatPrice(selectedVariant.price)}`}
-              </button>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="modal-add-cart-button"
+                  onClick={handleAdd}
+                  disabled={adding || outOfStock || isOwnProduct}
+                  style={{ flex: 1 }}
+                >
+                  {isOwnProduct
+                    ? "Produk toko Anda"
+                    : adding
+                      ? "Menambahkan..."
+                      : `Tambah ke keranjang - ${formatPrice(selectedVariant.price)}`}
+                </button>
+                <Link
+                  href={`/products/${encodeURIComponent(loaded.id)}`}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: "0 14px",
+                    minHeight: "42px",
+                    borderRadius: "10px",
+                    border: "1px solid #d1d5db",
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    textDecoration: "none",
+                  }}
+                >
+                  Detail Produk
+                </Link>
+              </div>
             </>
           )}
 
           {activeMessage && (
-            <p
+            <div
               className="modal-cart-status"
-              role="status"
+              role={activeMessage.tone === "success" ? "status" : "alert"}
               style={{
-                marginTop: "8px",
-                color: activeMessage.tone === "error" ? "#b91c1c" : undefined,
+                marginTop: "10px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                flexWrap: "wrap",
+                padding: activeMessage.tone === "auth" ? "9px 12px" : 0,
+                borderRadius: activeMessage.tone === "auth" ? "10px" : 0,
+                background: activeMessage.tone === "auth" ? "#fff7ed" : "transparent",
+                border: activeMessage.tone === "auth" ? "1px solid #fdba74" : "none",
+                color:
+                  activeMessage.tone === "error"
+                    ? "#b91c1c"
+                    : activeMessage.tone === "auth"
+                      ? "#9a3412"
+                      : undefined,
               }}
             >
-              {activeMessage.text}
-            </p>
+              <span>{activeMessage.text}</span>
+              {activeMessage.tone === "auth" && (
+                <Link
+                  href={`/login?next=${encodeURIComponent(`/posts/${postId}`)}`}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    minHeight: "32px",
+                    padding: "0 12px",
+                    borderRadius: "999px",
+                    background: "#ea580c",
+                    color: "#ffffff",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    textDecoration: "none",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Masuk Sekarang
+                </Link>
+              )}
+            </div>
           )}
         </div>
       )}

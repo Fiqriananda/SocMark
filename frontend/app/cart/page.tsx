@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
@@ -304,6 +305,22 @@ export default function CartPage() {
     setPromoMessage("SOCMARK10 applied. $10 off your selected items.");
   };
 
+  const proceedToCheckout = () => {
+    if (selectedItems.length === 0) return;
+    try {
+      window.sessionStorage.setItem(
+        "socmark:checkoutSelection",
+        JSON.stringify({
+          cartItemIds: selectedItems.map((item) => item.id),
+          promoCode: promoApplied ? "SOCMARK10" : null,
+        }),
+      );
+    } catch {
+      void 0;
+    }
+    router.push("/checkout");
+  };
+
   return (
     <>
       <main className="cart-page">
@@ -395,16 +412,25 @@ export default function CartPage() {
                             label={`Select ${item.title}`}
                             onChange={() => toggleItem(item.id)}
                           />
-                          <Image
-                            className="item-thumb"
-                            src={item.image || "/images/cover.jpg"}
-                            alt={item.title}
-                            width={88}
-                            height={88}
-                            unoptimized
-                          />
+                          <Link href={`/products/${encodeURIComponent(item.productId)}`}>
+                            <Image
+                              className="item-thumb"
+                              src={item.image || "/images/cover.jpg"}
+                              alt={item.title}
+                              width={88}
+                              height={88}
+                              unoptimized
+                            />
+                          </Link>
                           <div className="item-details">
-                            <h4 className="item-title">{item.title}</h4>
+                            <h4 className="item-title">
+                              <Link
+                                href={`/products/${encodeURIComponent(item.productId)}`}
+                                style={{ color: "inherit", textDecoration: "none" }}
+                              >
+                                {item.title}
+                              </Link>
+                            </h4>
                             <div className="item-variant-tag">
                               Varian: {item.variant}
                             </div>
@@ -546,7 +572,7 @@ export default function CartPage() {
                   type="button"
                   className="btn-checkout-primary"
                   disabled={selectedCount === 0}
-                  onClick={() => router.push("/checkout")}
+                  onClick={proceedToCheckout}
                 >
                   <span>Proceed to Checkout</span>
                   <ArrowRightIcon />
@@ -581,9 +607,9 @@ export default function CartPage() {
             <button
               type="button"
               className="btn-explore"
-              onClick={() => router.push(isGuest ? "/login" : "/")}
+              onClick={() => router.push(isGuest ? "/login?next=/cart" : "/products")}
             >
-              {isGuest ? "Masuk" : "Explore Feed"}
+              {isGuest ? "Masuk" : "Jelajahi Produk"}
             </button>
           </section>
         </div>

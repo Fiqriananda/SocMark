@@ -110,6 +110,8 @@ export interface ApiEscrowTransaction {
 export interface ApiOrder {
   id: string;
   orderNumber: string;
+  buyerId?: string;
+  shopId?: string;
   status: ApiOrderStatus;
   subtotal: number;
   shippingFee: number;
@@ -970,5 +972,259 @@ export async function submitMerchantKyc(
       body: JSON.stringify(payload),
     },
     'Gagal mengirim dokumen KYC Merchant.',
+  );
+}
+
+export interface MerchantDashboardShopDto {
+  id: string;
+  shopName: string;
+  slug: string;
+  description: string | null;
+  logoUrl: string | null;
+  bannerUrl: string | null;
+  ratingAvg: number;
+  reviewCount: number;
+  createdAt: string;
+}
+
+export interface MerchantDashboardCategoryDto {
+  id: number;
+  name: string;
+  slug: string;
+}
+
+export interface MerchantDashboardStatsDto {
+  totalRevenue: number;
+  escrowHeldAmount: number;
+  totalOrders: number;
+  pendingPaymentCount: number;
+  pendingShipmentCount: number;
+  shippedCount: number;
+  completedCount: number;
+  disputedCount: number;
+  cancelledCount: number;
+  totalProducts: number;
+  activeProducts: number;
+  draftProducts: number;
+  archivedProducts: number;
+  outOfStockProducts: number;
+  lowStockCount: number;
+  totalPosts: number;
+  totalPostLikes: number;
+  totalPostComments: number;
+  tagClicks: number;
+  quickCartAdds: number;
+  ordersByStatus: Record<string, number>;
+}
+
+export interface MerchantDashboardOrderDto {
+  id: string;
+  orderNumber: string;
+  status: ApiOrderStatus;
+  buyerId: string;
+  buyerName: string;
+  buyerUsername: string;
+  totalAmount: number;
+  netSellerPayout: number;
+  escrowStatus: ApiPaymentStatus | null;
+  shippingCarrier: string | null;
+  trackingNumber: string | null;
+  itemCount: number;
+  firstItemTitle: string;
+  firstItemImage: string | null;
+  createdAt: string;
+}
+
+export interface MerchantDashboardProductDto {
+  id: string;
+  title: string;
+  slug: string;
+  description: string;
+  condition: 'brand_new' | 'like_new' | 'good' | 'fair';
+  basePrice: number;
+  currency: string;
+  status: 'active' | 'draft' | 'archived' | 'out_of_stock';
+  categoryId: number | null;
+  categoryName: string;
+  thumbnail: string | null;
+  images: string[];
+  primarySku: string | null;
+  variantCount: number;
+  totalStock: number | null;
+  soldUnits: number;
+  createdAt: string;
+}
+
+export interface MerchantLowStockVariantDto {
+  variantId: string;
+  productId: string;
+  productTitle: string;
+  variantName: string;
+  sku: string | null;
+  stock: number;
+  thumbnail: string | null;
+}
+
+export interface MerchantDashboardPostDto {
+  id: string;
+  caption: string;
+  mediaType: string;
+  thumbnailUrl: string;
+  likesCount: number;
+  commentsCount: number;
+  taggedProductsCount: number;
+  createdAt: string;
+}
+
+export interface MerchantDashboardChatDto {
+  id: string;
+  partnerId: string;
+  partnerName: string;
+  partnerUsername: string;
+  partnerAvatarUrl: string | null;
+  productId: string | null;
+  productTitle: string | null;
+  lastMessage: string | null;
+  isOffer: boolean;
+  offerAmount: number | null;
+  offerStatus: string | null;
+  updatedAt: string;
+}
+
+export interface MerchantDashboardDto {
+  shop: MerchantDashboardShopDto | null;
+  categories: MerchantDashboardCategoryDto[];
+  stats: MerchantDashboardStatsDto;
+  recentOrders: MerchantDashboardOrderDto[];
+  products: MerchantDashboardProductDto[];
+  lowStockVariants: MerchantLowStockVariantDto[];
+  recentPosts: MerchantDashboardPostDto[];
+  recentChats: MerchantDashboardChatDto[];
+}
+
+export interface UpdateOrderStatusPayload {
+  status: ApiOrderStatus;
+  shippingCarrier?: string;
+  trackingNumber?: string;
+}
+
+export interface BulkUpdateOrderStatusPayload {
+  orderIds: string[];
+  status: ApiOrderStatus;
+  shippingCarrier?: string;
+  trackingNumber?: string;
+}
+
+export interface BulkUpdateOrderStatusResponse {
+  updatedCount: number;
+  failedCount: number;
+  results: Array<{
+    orderId: string;
+    ok: boolean;
+    status?: ApiOrderStatus;
+    error?: string;
+  }>;
+}
+
+export interface SaveMerchantProductPayload {
+  name: string;
+  description: string;
+  basePrice: number;
+  categoryId?: number | null;
+  status?: 'active' | 'draft' | 'archived' | 'out_of_stock';
+  condition?: 'brand_new' | 'like_new' | 'good' | 'fair';
+  stock?: number;
+  sku?: string;
+  images?: string[];
+}
+
+export interface UpdateMerchantShopPayload {
+  shopName?: string;
+  slug?: string;
+  description?: string | null;
+  logoUrl?: string | null;
+  bannerUrl?: string | null;
+}
+
+export async function fetchMerchantDashboard(): Promise<MerchantDashboardDto> {
+  return requestApiJson<MerchantDashboardDto>(
+    '/api/v1/merchant/dashboard',
+    { cache: 'no-store' },
+    'Gagal memuat dashboard merchant.',
+  );
+}
+
+export async function updateOrderStatus(
+  orderId: string,
+  payload: UpdateOrderStatusPayload,
+): Promise<ApiOrder> {
+  return requestApiJson<ApiOrder>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    'Gagal memperbarui status pesanan.',
+  );
+}
+
+export async function bulkUpdateOrderStatus(
+  payload: BulkUpdateOrderStatusPayload,
+): Promise<BulkUpdateOrderStatusResponse> {
+  return requestApiJson<BulkUpdateOrderStatusResponse>(
+    '/api/v1/orders/bulk-status',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    'Gagal memperbarui status pesanan secara massal.',
+  );
+}
+
+export async function createMerchantProduct(
+  payload: SaveMerchantProductPayload,
+): Promise<{ id: string; title: string }> {
+  return requestApiJson<{ id: string; title: string }>(
+    '/api/v1/products',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Gagal menambahkan produk baru.',
+  );
+}
+
+export async function updateMerchantProduct(
+  productId: string,
+  payload: Partial<SaveMerchantProductPayload>,
+): Promise<{ id: string; title: string }> {
+  return requestApiJson<{ id: string; title: string }>(
+    `/api/v1/products/${encodeURIComponent(productId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    'Gagal memperbarui produk.',
+  );
+}
+
+export async function archiveMerchantProduct(productId: string): Promise<{ id: string }> {
+  return requestApiJson<{ id: string }>(
+    `/api/v1/products/${encodeURIComponent(productId)}`,
+    { method: 'DELETE' },
+    'Gagal mengarsipkan produk.',
+  );
+}
+
+export async function updateMerchantShop(
+  payload: UpdateMerchantShopPayload,
+): Promise<MerchantDashboardShopDto> {
+  return requestApiJson<MerchantDashboardShopDto>(
+    '/api/v1/merchant/shop',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+    'Gagal menyimpan pengaturan toko.',
   );
 }

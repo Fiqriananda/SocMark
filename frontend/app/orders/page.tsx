@@ -16,6 +16,7 @@ import {
   fetchOrders,
   submitOrderDispute,
   updateOrderShipment,
+  updateOrderStatus,
   type ApiOrder,
   type ApiOrderStatus,
   type ApiPaymentStatus,
@@ -46,6 +47,7 @@ type OrderItemView = {
 type Order = {
   id: string;
   orderNumber: string;
+  buyerId?: string;
   apiStatus: ApiOrderStatus;
   seller: string;
   items: OrderItemView[];
@@ -234,6 +236,7 @@ function mapApiOrder(apiOrder: ApiOrder): Order {
   return {
     id: apiOrder.id,
     orderNumber: apiOrder.orderNumber,
+    buyerId: apiOrder.buyerId,
     apiStatus: apiOrder.status,
     seller: apiOrder.shop?.shopName ?? "SocMark Store",
     items,
@@ -481,18 +484,22 @@ function OrderCard({
   order,
   expanded,
   isMerchantView,
+  statusBusy,
   onToggleTracking,
   onConfirm,
   onDispute,
   onShip,
+  onQuickStatus,
 }: {
   order: Order;
   expanded: boolean;
   isMerchantView: boolean;
+  statusBusy: boolean;
   onToggleTracking: (id: string) => void;
   onConfirm: (order: Order) => void;
   onDispute: (order: Order) => void;
   onShip: (order: Order) => void;
+  onQuickStatus: (order: Order, nextStatus: ApiOrderStatus) => void;
 }) {
   const canRaiseDispute =
     !isMerchantView &&
@@ -506,6 +513,14 @@ function OrderCard({
   const canShipOrder =
     isMerchantView &&
     (order.apiStatus === "paid" || order.apiStatus === "processing");
+  const canMarkProcessing = isMerchantView && order.apiStatus === "paid";
+  const canMarkDelivered = isMerchantView && order.apiStatus === "shipped";
+  const canMarkCompleted = isMerchantView && order.apiStatus === "delivered";
+  const canCancelOrder =
+    isMerchantView &&
+    (order.apiStatus === "pending_payment" ||
+      order.apiStatus === "paid" ||
+      order.apiStatus === "processing");
   const isCompleted =
     order.status === "Completed" || order.escrowStatus === "released_to_seller";
 
@@ -616,14 +631,63 @@ function OrderCard({
           <strong>{formatPrice(order.total)}</strong>
         </div>
         <div className="order-action-buttons">
-          <Link className="btn-secondary" href="/chat">
+          <Link
+            className="btn-secondary"
+            href={
+              isMerchantView && order.buyerId
+                ? `/chat?recipientId=${encodeURIComponent(order.buyerId)}`
+                : "/chat"
+            }
+          >
             <Icon name="chat" />
             <span>{isMerchantView ? "Contact Buyer" : "Contact Seller"}</span>
           </Link>
+          {canMarkProcessing && (
+            <button
+              className="btn-secondary"
+              type="button"
+              disabled={statusBusy}
+              onClick={() => onQuickStatus(order, "processing")}
+            >
+              <span>Proses Pesanan</span>
+            </button>
+          )}
           {canShipOrder && (
             <button className="btn-primary" type="button" onClick={() => onShip(order)}>
               <Icon name="truck" />
-              <span>Update Shipment Tracking</span>
+              <span>Kirim &amp; Input Resi</span>
+            </button>
+          )}
+          {canMarkDelivered && (
+            <button
+              className="btn-primary"
+              type="button"
+              disabled={statusBusy}
+              onClick={() => onQuickStatus(order, "delivered")}
+            >
+              <Icon name="check" />
+              <span>Tandai Tiba</span>
+            </button>
+          )}
+          {canMarkCompleted && (
+            <button
+              className="btn-primary"
+              type="button"
+              disabled={statusBusy}
+              onClick={() => onQuickStatus(order, "completed")}
+            >
+              <Icon name="check" />
+              <span>Tandai Selesai</span>
+            </button>
+          )}
+          {canCancelOrder && (
+            <button
+              className="btn-outline"
+              type="button"
+              disabled={statusBusy}
+              onClick={() => onQuickStatus(order, "cancelled")}
+            >
+              <span>Batalkan</span>
             </button>
           )}
           {canRaiseDispute && (
@@ -677,6 +741,19 @@ export default function OrdersPage() {
   const [trackingNumber, setTrackingNumber] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+
+  useEffect(() => {
+    if (!confirmationOrder && !disputeOrder && !shipOrder) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !submitting) {
+        setConfirmationOrder(null);
+        setDisputeOrder(null);
+        setShipOrder(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmationOrder, disputeOrder, shipOrder, submitting]);
 
   const countsLoadedForRef = useRef<string>("");
 
@@ -927,6 +1004,36 @@ export default function OrdersPage() {
     }
   }
 
+  async function handleMerchantQuickStatus(
+    targetOrder: Order,
+    nextStatus: ApiOrderStatus,
+  ) {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const updated = await updateOrderStatus(targetOrder.id, { status: nextStatus });
+      applyUpdatedOrder(targetOrder.status, updated);
+      setToast({
+        type: "success",
+        message: `Status order #${targetOrder.orderNumber} diperbarui ke ${nextStatus}.`,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setToast({
+        type: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui status pesanan.",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <>
       <main className="orders-page">
@@ -942,9 +1049,20 @@ export default function OrdersPage() {
             </h1>
             <p>
               {isMerchantView
-                ? "Kelola pengiriman pesanan toko Anda dan pantau status pelepasan escrow."
+                ? "Kelola pembaruan status pesanan, pengiriman, dan pencairan escrow toko Anda."
                 : "Lacak status pengiriman dan pelepasan dana transaksi Anda."}
             </p>
+            {isMerchantView && (
+              <div style={{ marginTop: "0.75rem" }}>
+                <Link
+                  href="/merchant?tab=orders"
+                  className="btn-secondary"
+                  style={{ textDecoration: "none", display: "inline-flex" }}
+                >
+                  <span>Buka Merchant Panel (Bulk Update)</span>
+                </Link>
+              </div>
+            )}
           </header>
 
           <nav className="orders-tabs" aria-label="Filter orders">
@@ -1020,6 +1138,7 @@ export default function OrdersPage() {
                     order={order}
                     expanded={expandedOrders.has(order.id)}
                     isMerchantView={isMerchantView}
+                    statusBusy={submitting}
                     onToggleTracking={toggleTracking}
                     onConfirm={setConfirmationOrder}
                     onDispute={(selectedOrder) => {
@@ -1031,6 +1150,9 @@ export default function OrdersPage() {
                       setShippingCarrier(selectedOrder.courier ?? "");
                       setTrackingNumber(selectedOrder.trackingNumber ?? "");
                     }}
+                    onQuickStatus={(selectedOrder, nextStatus) =>
+                      void handleMerchantQuickStatus(selectedOrder, nextStatus)
+                    }
                   />
                 ))}
               </div>
@@ -1039,11 +1161,21 @@ export default function OrdersPage() {
                 <span>
                   <Icon name="package" />
                 </span>
-                <h3>No orders in this category</h3>
-                <p>Pesanan dengan status ini akan muncul di sini.</p>
-                <button type="button" onClick={() => handleSelectFilter("All")}>
-                  View all orders
-                </button>
+                <h3>{activeFilter === "All" ? "Belum ada pesanan" : "No orders in this category"}</h3>
+                <p>
+                  {activeFilter === "All"
+                    ? "Mulai belanja di katalog produk atau feed kreator untuk melihat pesanan di sini."
+                    : "Pesanan dengan status ini akan muncul di sini."}
+                </p>
+                {activeFilter === "All" ? (
+                  <Link href="/products" className="btn-primary" style={{ textDecoration: "none" }}>
+                    Jelajahi Produk
+                  </Link>
+                ) : (
+                  <button type="button" onClick={() => handleSelectFilter("All")}>
+                    View all orders
+                  </button>
+                )}
               </div>
             )}
           </section>

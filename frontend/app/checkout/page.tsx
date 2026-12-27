@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import AlertBanner from "../components/AlertBanner";
 import Footer from "../components/Footer";
-import Navbar from "../components/Navbar";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import {
@@ -24,6 +23,29 @@ import { readStorage, writeStorage } from "../lib/session";
 import "./checkout.css";
 
 const CHECKOUT_ADDRESS_KEY = "socmark:checkoutAddress";
+const CHECKOUT_SELECTION_KEY = "socmark:checkoutSelection";
+
+interface StoredCheckoutSelection {
+  cartItemIds?: string[];
+  promoCode?: string | null;
+}
+
+function readCheckoutSelection(): StoredCheckoutSelection {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(CHECKOUT_SELECTION_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredCheckoutSelection;
+    return {
+      cartItemIds: Array.isArray(parsed.cartItemIds)
+        ? parsed.cartItemIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+        : undefined,
+      promoCode: typeof parsed.promoCode === "string" ? parsed.promoCode : null,
+    };
+  } catch {
+    return {};
+  }
+}
 
 const COURIERS: ReadonlyArray<{
   id: CheckoutCourier;
@@ -192,6 +214,18 @@ export default function CheckoutPage() {
   const [showAddressModal, setShowAddressModal] = useState(false);
   const [address, setAddress] = useState<CheckoutShippingAddressDto>(() => readSavedAddress());
   const [draft, setDraft] = useState<CheckoutShippingAddressDto>(address);
+  const [selection] = useState<StoredCheckoutSelection>(() => readCheckoutSelection());
+  const selectedCartItemIds = selection.cartItemIds && selection.cartItemIds.length > 0 ? selection.cartItemIds : undefined;
+  const appliedPromoCode = selection.promoCode ?? null;
+
+  useEffect(() => {
+    if (!showAddressModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowAddressModal(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAddressModal]);
 
   const isAuthenticated = authStatus === "authenticated";
   const canQueryApi = HAS_API && isAuthenticated;
@@ -215,7 +249,7 @@ export default function CheckoutPage() {
 
   useEffect(() => {
     if (authStatus === "guest") {
-      router.replace("/login");
+      router.replace("/login?next=/checkout");
     }
   }, [authStatus, router]);
 
@@ -226,7 +260,11 @@ export default function CheckoutPage() {
 
     async function loadPreview() {
       try {
-        const data = await previewCheckout({ courier, paymentMethod });
+        const data = await previewCheckout({
+          courier,
+          paymentMethod,
+          ...(selectedCartItemIds ? { cartItemIds: selectedCartItemIds } : {}),
+        });
         if (!cancelled) {
           setPreview(data);
           setErrorMessage("");
@@ -234,7 +272,7 @@ export default function CheckoutPage() {
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
-          router.replace("/login");
+          router.replace("/login?next=/checkout");
           return;
         }
         setPreview(null);
@@ -252,7 +290,7 @@ export default function CheckoutPage() {
     return () => {
       cancelled = true;
     };
-  }, [canQueryApi, confirmedOrders, courier, paymentMethod, previewRequestKey, router]);
+  }, [canQueryApi, confirmedOrders, courier, paymentMethod, previewRequestKey, router, selectedCartItemIds]);
 
   const openAddressModal = () => {
     setDraft({
@@ -316,6 +354,7 @@ export default function CheckoutPage() {
         },
         paymentMethod,
         courier,
+        ...(selectedCartItemIds ? { cartItemIds: selectedCartItemIds } : {}),
       });
 
       const paidOrders: CheckoutOrderDto[] = [];
@@ -324,7 +363,14 @@ export default function CheckoutPage() {
         paidOrders.push(paid);
       }
 
-      clearCart();
+      try {
+        window.sessionStorage.removeItem(CHECKOUT_SELECTION_KEY);
+      } catch {
+        void 0;
+      }
+      if (!selectedCartItemIds) {
+        await clearCart();
+      }
       await refreshCart();
       setConfirmedOrders(paidOrders);
 
@@ -366,7 +412,6 @@ export default function CheckoutPage() {
 
   return (
     <div className="checkout-page">
-      <Navbar />
       <main className="checkout-container">
         <header className="checkout-header">
           <div className="checkout-heading">
@@ -597,11 +642,13 @@ export default function CheckoutPage() {
                                 className="preview-row"
                                 key={`${shop.shopId}-${item.productId}-${item.variantId ?? "default"}`}
                               >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img
-                                  src={item.imageUrl || "/mock-thumb.jpg"}
+                                  src={item.imageUrl || "/images/cover.jpg"}
                                   alt={item.itemTitle}
                                   className="mini-thumb"
+                                  onError={(e) => {
+                                    e.currentTarget.src = "/images/cover.jpg";
+                                  }}
                                 />
                                 <div className="mini-details">
                                   <h5>{item.itemTitle}</h5>
@@ -643,6 +690,12 @@ export default function CheckoutPage() {
                         <span>Tax</span>
                         <span>{formatUSD(activePreview.summary.taxAmount)}</span>
                       </div>
+                      {appliedPromoCode && (
+                        <div className="cost-row">
+                          <span>Promo ({appliedPromoCode})</span>
+                          <span>Applied at settlement</span>
+                        </div>
+                      )}
                       <hr className="divider" />
                       <div className="cost-total-row">
                         <span>Grand Total</span>

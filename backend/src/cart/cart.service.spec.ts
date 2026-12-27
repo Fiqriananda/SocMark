@@ -151,6 +151,24 @@ describe('CartService', () => {
       ).rejects.toThrow(BadRequestException);
       expect(prisma.cartItem.update).not.toHaveBeenCalled();
     });
+
+    it('should forbid a merchant from adding their own shop product to cart', async () => {
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod-own',
+        title: 'My Own Shirt',
+        status: 'active',
+        shop: { id: 'shop-1', ownerId: 'merchant-1', shopName: 'My Store' },
+        variants: [],
+      });
+
+      await expect(
+        service.addItem('merchant-1', {
+          productId: 'prod-own',
+          quantity: 1,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.cartItem.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('getCart', () => {

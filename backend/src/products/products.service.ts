@@ -19,12 +19,18 @@ const productIncludes = {
   shop: {
     select: {
       id: true,
+      ownerId: true,
       shopName: true,
       slug: true,
       description: true,
       logoUrl: true,
       ratingAvg: true,
       reviewCount: true,
+      owner: {
+        select: {
+          username: true,
+        },
+      },
     },
   },
 };
@@ -50,6 +56,7 @@ export class ProductsService {
       await this.ensureCategoryExists(dto.categoryId);
     }
 
+    const trimmedSku = dto.sku?.trim() || undefined;
     const product = await this.prisma.product.create({
       data: {
         shopId: shop.id,
@@ -59,9 +66,24 @@ export class ProductsService {
         description: dto.description,
         basePrice: dto.basePrice ?? 0,
         status: dto.status ?? ProductStatus.active,
+        ...(dto.condition ? { condition: dto.condition } : {}),
         images: dto.images?.length
           ? { create: dto.images.map((imageUrl) => ({ imageUrl })) }
           : undefined,
+        ...(dto.stock !== undefined
+          ? {
+              hasVariants: true,
+              variants: {
+                create: [
+                  {
+                    variantName: 'Standard',
+                    inventoryQuantity: dto.stock,
+                    ...(trimmedSku ? { sku: trimmedSku } : {}),
+                  },
+                ],
+              },
+            }
+          : {}),
       },
       include: productIncludes,
     });
@@ -133,6 +155,9 @@ export class ProductsService {
       await this.ensureCategoryExists(dto.categoryId);
     }
 
+    const primaryVariant = product.variants?.find((v) => v.isActive !== false) ?? product.variants?.[0];
+    const trimmedSku = dto.sku !== undefined ? dto.sku.trim() || null : undefined;
+
     const updated = await this.prisma.product.update({
       where: { id: product.id },
       data: {
@@ -146,6 +171,7 @@ export class ProductsService {
         ...(dto.categoryId !== undefined ? { categoryId: categoryIdNumber } : {}),
         ...(dto.basePrice !== undefined ? { basePrice: dto.basePrice } : {}),
         ...(dto.status !== undefined ? { status: dto.status } : {}),
+        ...(dto.condition !== undefined ? { condition: dto.condition } : {}),
         ...(dto.images !== undefined
           ? {
               images: {
@@ -153,6 +179,32 @@ export class ProductsService {
                 create: dto.images.map((imageUrl) => ({ imageUrl })),
               },
             }
+          : {}),
+        ...(dto.stock !== undefined || trimmedSku !== undefined
+          ? primaryVariant
+            ? {
+                variants: {
+                  update: {
+                    where: { id: primaryVariant.id },
+                    data: {
+                      ...(dto.stock !== undefined ? { inventoryQuantity: dto.stock } : {}),
+                      ...(trimmedSku !== undefined ? { sku: trimmedSku } : {}),
+                    },
+                  },
+                },
+              }
+            : {
+                hasVariants: true,
+                variants: {
+                  create: [
+                    {
+                      variantName: 'Standard',
+                      inventoryQuantity: dto.stock ?? 0,
+                      ...(trimmedSku ? { sku: trimmedSku } : {}),
+                    },
+                  ],
+                },
+              }
           : {}),
       },
       include: productIncludes,

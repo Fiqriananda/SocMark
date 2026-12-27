@@ -9,10 +9,11 @@
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
+  min-height: 44px;
   padding: 0.6rem 1rem;
   border: none;
   border-radius: 0.75rem;
-  background: #4f46e5;
+  background: #ea580c;
   color: #ffffff;
   font-size: 0.85rem;
   font-weight: 600;
@@ -21,7 +22,7 @@
 }
 
 .mpm-add-btn:hover {
-  background: #4338ca;
+  background: #c2410c;
   transform: translateY(-1px);
 }
 

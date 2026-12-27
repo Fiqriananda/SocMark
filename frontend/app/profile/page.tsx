@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Suspense,
   useEffect,
@@ -10,7 +10,15 @@ import {
   type FormEvent,
 } from "react";
 import Footer from "../components/Footer";
+import { SafeMediaImage } from "../components/FeedShared";
 import { useAuth } from "../context/AuthContext";
+import { ROLE_META, ROLE_ORDER, type ActiveRole } from "../lib/roles";
+import {
+  decodeJwt,
+  readStorage,
+  STORAGE_KEYS,
+  writeStorage,
+} from "../lib/session";
 import {
   ApiError,
   fetchMyProfile,
@@ -20,9 +28,13 @@ import {
   updateMyProfile,
   type UserProfileDto,
 } from "../lib/api";
+import "./profile-settings.css";
 
 const FALLBACK_AVATAR = "/images/avatar.jpg";
 const FALLBACK_COVER = "/images/cover.jpg";
+const SAVED_STORAGE_KEY = "socmark_saved";
+
+type ProfileTab = "posts" | "shop" | "about" | "settings";
 
 function formatPostDate(iso: string): string {
   const d = new Date(iso);
@@ -35,30 +47,40 @@ function formatPostDate(iso: string): string {
 }
 
 function ProfilePageInner() {
-  const { status: authStatus, user } = useAuth();
+  const router = useRouter();
+  const {
+    status: authStatus,
+    user,
+    activeRole,
+    isSwitchingRole,
+    switchRole,
+    logout,
+  } = useAuth();
   const searchParams = useSearchParams();
   const usernameParam = searchParams.get("username")?.trim() || null;
+  const wantsSettings =
+    searchParams.get("edit") === "1" || searchParams.get("tab") === "settings";
 
   const [profile, setProfile] = useState<UserProfileDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
-  const [activeTab, setActiveTab] = useState<"posts" | "shop" | "about">(
-    "posts",
+  const [activeTab, setActiveTab] = useState<ProfileTab>(
+    wantsSettings ? "settings" : "posts",
   );
   const [sortBy, setSortBy] = useState<"popular" | "recent" | "liked">(
     "popular",
   );
   const [isTogglingFollow, setIsTogglingFollow] = useState(false);
 
-  const [editOpen, setEditOpen] = useState(false);
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editBio, setEditBio] = useState("");
   const [editAvatarUrl, setEditAvatarUrl] = useState("");
   const [editCoverUrl, setEditCoverUrl] = useState("");
   const [editError, setEditError] = useState("");
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [savedPostsCount, setSavedPostsCount] = useState(0);
 
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -67,6 +89,27 @@ function ProfilePageInner() {
     const t = setTimeout(() => setFeedback(null), 3200);
     return () => clearTimeout(t);
   }, [feedback]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      try {
+        const raw = localStorage.getItem(SAVED_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as unknown[];
+          setSavedPostsCount(Array.isArray(parsed) ? parsed.length : 0);
+        } else {
+          setSavedPostsCount(0);
+        }
+      } catch {
+        setSavedPostsCount(0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
 
   const currentUsername = user?.username ?? null;
 
@@ -101,6 +144,15 @@ function ProfilePageInner() {
         }
         if (cancelled) return;
         setProfile(data);
+        setEditDisplayName(data.displayName || "");
+        setEditBio(data.bio || "");
+        setEditAvatarUrl(data.avatarUrl || "");
+        setEditCoverUrl(data.coverPhotoUrl || "");
+        const own =
+          data.isOwnProfile || (Boolean(user) && user?.id === data.id);
+        if (wantsSettings && own) {
+          setActiveTab("settings");
+        }
       } catch (err) {
         if (cancelled) return;
         const msg =
@@ -118,16 +170,21 @@ function ProfilePageInner() {
     return () => {
       cancelled = true;
     };
-  }, [authStatus, usernameParam, currentUsername, reloadTick]);
+  }, [authStatus, usernameParam, currentUsername, reloadTick, wantsSettings, user]);
 
-  const openEditModal = () => {
+  const openSettingsTab = () => {
     if (!profile) return;
     setEditDisplayName(profile.displayName || "");
     setEditBio(profile.bio || "");
     setEditAvatarUrl(profile.avatarUrl || "");
     setEditCoverUrl(profile.coverPhotoUrl || "");
     setEditError("");
-    setEditOpen(true);
+    setActiveTab("settings");
+    window.setTimeout(() => {
+      document
+        .getElementById("profile-settings-section")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
   };
 
   const handleSaveProfile = async (e: FormEvent) => {
@@ -150,7 +207,22 @@ function ProfilePageInner() {
         coverPhotoUrl: editCoverUrl.trim() ? editCoverUrl.trim() : null,
       });
       setProfile(updated);
-      setEditOpen(false);
+      try {
+        const stored = readStorage(STORAGE_KEYS.user);
+        if (stored) {
+          const parsed = JSON.parse(stored) as Record<string, unknown>;
+          writeStorage(
+            STORAGE_KEYS.user,
+            JSON.stringify({
+              ...parsed,
+              displayName: updated.displayName,
+              avatarUrl: updated.avatarUrl,
+            }),
+          );
+        }
+      } catch {
+        void 0;
+      }
       setFeedback("Profil berhasil diperbarui!");
     } catch (err) {
       const msg =
@@ -178,7 +250,6 @@ function ProfilePageInner() {
       previousCount + (nextFollowing ? 1 : -1),
     );
 
-    // Optimistic update
     setProfile((prev) =>
       prev
         ? {
@@ -209,7 +280,6 @@ function ProfilePageInner() {
           : `Berhenti mengikuti ${profile.displayName}.`,
       );
     } catch (err) {
-      // Roll back optimistic state on failure
       setProfile((prev) =>
         prev
           ? {
@@ -226,6 +296,28 @@ function ProfilePageInner() {
       setFeedback(msg);
     } finally {
       setIsTogglingFollow(false);
+    }
+  };
+
+  const handleSwitchMode = async (role: ActiveRole) => {
+    if (role === activeRole || isSwitchingRole) return;
+    try {
+      await switchRole(role);
+      setFeedback(`Mode aktif diubah ke ${ROLE_META[role].pillLabel}.`);
+    } catch (caught) {
+      setFeedback(
+        caught instanceof Error ? caught.message : "Gagal mengganti mode akun.",
+      );
+    }
+  };
+
+  const handleClearSaved = () => {
+    try {
+      localStorage.removeItem(SAVED_STORAGE_KEY);
+      setSavedPostsCount(0);
+      setFeedback("Semua postingan tersimpan telah dibersihkan.");
+    } catch {
+      setFeedback("Gagal membersihkan daftar simpanan.");
     }
   };
 
@@ -273,12 +365,12 @@ function ProfilePageInner() {
             </h1>
             <p className="mt-2 text-sm text-slate-500">
               Masuk ke akun SocMark Anda untuk melihat dan mengedit profil,
-              postingan, serta daftar pengikut.
+              pengaturan akun, postingan, serta daftar pengikut.
             </p>
             <div className="mt-6 flex items-center justify-center gap-3">
               <Link
-                href="/login"
-                className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+                href="/login?next=/profile"
+                className="rounded-xl bg-[#ea580c] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#c2410c]"
               >
                 Sign In
               </Link>
@@ -311,7 +403,7 @@ function ProfilePageInner() {
               <button
                 type="button"
                 onClick={() => setReloadTick((n) => n + 1)}
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                className="rounded-xl bg-[#0f172a] px-4 py-2 text-xs font-bold text-white hover:bg-[#ea580c]"
               >
                 Coba Lagi
               </button>
@@ -331,6 +423,14 @@ function ProfilePageInner() {
 
   const isOwnProfile =
     profile.isOwnProfile || (Boolean(user) && user?.id === profile.id);
+  const token = readStorage(STORAGE_KEYS.token);
+  const claims = token
+    ? decodeJwt<{ role?: string; roles?: string[] }>(token)
+    : null;
+  const isAdmin =
+    claims?.role === "admin" ||
+    (Array.isArray(claims?.roles) && claims.roles.includes("ADMIN"));
+  const availableRoles = user?.roles ?? ["buyer"];
 
   return (
     <div className="profile-page-body flex-1 flex flex-col">
@@ -345,12 +445,10 @@ function ProfilePageInner() {
       )}
 
       <main className="creator-profile-container flex-1">
-        {/* Profile Banner & Header Card */}
         <section
           className="creator-header-section"
           aria-label="Creator Profile Information"
         >
-          {/* Cover Banner */}
           <div className="cover-wrapper">
             <img
               src={profile.coverPhotoUrl || FALLBACK_COVER}
@@ -372,15 +470,13 @@ function ProfilePageInner() {
             </div>
           </div>
 
-          {/* Creator Details and Metrics Row */}
           <div className="creator-details-row">
-            {/* Identity info */}
             <div className="creator-identity">
               <div className="creator-name-row flex flex-wrap items-center gap-2">
                 <h1 className="creator-name">{profile.displayName}</h1>
                 {profile.isVerified && (
                   <span
-                    className="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700 border border-indigo-200"
+                    className="inline-flex items-center rounded-full bg-orange-50 px-2.5 py-0.5 text-[11px] font-bold text-orange-700 border border-orange-200"
                     title="Verified account"
                   >
                     Verified
@@ -393,7 +489,7 @@ function ProfilePageInner() {
                 {profile.creatorProfile &&
                   profile.creatorProfile.contentNiche.length > 0 && (
                     <span className="text-xs text-slate-500">
-                      • {profile.creatorProfile.contentNiche.join(", ")}
+                      {profile.creatorProfile.contentNiche.join(", ")}
                     </span>
                   )}
                 {profile.shop && (
@@ -409,33 +505,56 @@ function ProfilePageInner() {
                 </p>
               )}
 
-              {/* Action Buttons */}
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
                 {isOwnProfile ? (
-                  <button
-                    type="button"
-                    onClick={openEditModal}
-                    className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-indigo-700"
-                  >
-                    Edit Profile
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={openSettingsTab}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0f172a] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#ea580c]"
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="12" cy="12" r="3" />
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                      </svg>
+                      <span>Edit Profil &amp; Pengaturan</span>
+                    </button>
+                    {availableRoles.includes("merchant") && (
+                      <Link
+                        href="/merchant"
+                        className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 transition hover:border-[#ea580c] hover:text-[#ea580c]"
+                      >
+                        Merchant Panel
+                      </Link>
+                    )}
+                  </>
                 ) : (
                   <>
                     <button
                       type="button"
                       disabled={isTogglingFollow}
                       onClick={() => void handleToggleFollow()}
-                      className={`rounded-xl px-4 py-2 text-xs font-bold transition disabled:opacity-50 ${
+                      className={`min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold transition disabled:opacity-50 ${
                         profile.isFollowing
                           ? "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
-                          : "bg-indigo-600 text-white hover:bg-indigo-700"
+                          : "bg-[#ea580c] text-white hover:bg-[#c2410c]"
                       }`}
                     >
                       {profile.isFollowing ? "Following" : "Follow"}
                     </button>
                     <Link
                       href={`/chat?recipientId=${encodeURIComponent(profile.id)}`}
-                      className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50"
+                      className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50"
                     >
                       Message
                     </Link>
@@ -444,7 +563,6 @@ function ProfilePageInner() {
               </div>
             </div>
 
-            {/* Stats Card */}
             <aside
               className="creator-stats-card"
               aria-label="Creator Statistics"
@@ -486,7 +604,6 @@ function ProfilePageInner() {
           </div>
         </section>
 
-        {/* Navigation Tabs & Sort Filter Bar */}
         <nav
           className="feed-control-bar"
           aria-label="Profile navigation and filters"
@@ -521,6 +638,20 @@ function ProfilePageInner() {
             >
               About
             </button>
+            {isOwnProfile && (
+              <>
+                <div className="tab-vertical-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`tab-item ${activeTab === "settings" ? "active" : ""}`}
+                  role="tab"
+                  aria-selected={activeTab === "settings"}
+                  onClick={() => setActiveTab("settings")}
+                >
+                  Pengaturan
+                </button>
+              </>
+            )}
           </div>
 
           {activeTab === "posts" && (
@@ -563,7 +694,6 @@ function ProfilePageInner() {
           )}
         </nav>
 
-        {/* Tab Content */}
         {activeTab === "posts" && (
           <section className="feed-grid-section" aria-label="Creator posts">
             {sortedPosts.length === 0 ? (
@@ -577,16 +707,21 @@ function ProfilePageInner() {
                   id={`post-card-${post.id}`}
                   key={post.id}
                 >
-                  <div className="card-media-wrapper">
-                    <img
+                  <Link
+                    href={`/posts/${encodeURIComponent(post.id)}`}
+                    className="card-media-wrapper"
+                    style={{ display: "block", textDecoration: "none" }}
+                  >
+                    <SafeMediaImage
                       src={post.thumbnailUrl || post.mediaUrl}
                       alt={post.caption || "Creator post"}
                       className="card-image"
+                      fallbackLabel={post.caption || "Shoppable Post"}
                     />
                     {post.mediaType === "VIDEO" && (
                       <span className="badge-premium">Video</span>
                     )}
-                  </div>
+                  </Link>
 
                   <div className="card-content">
                     <div className="card-header-row">
@@ -643,18 +778,27 @@ function ProfilePageInner() {
                   </div>
                   <div className="flex items-center gap-4 text-sm">
                     <div className="rounded-xl bg-amber-50 px-3.5 py-2 text-center border border-amber-200">
-                      <span className="block font-bold text-amber-900">
-                        {profile.shop.ratingAvg?.toFixed(2) ?? "5.00"} ★
+                      <span className="inline-flex items-center justify-center gap-1 font-bold text-amber-900">
+                        {profile.shop.ratingAvg?.toFixed(2) ?? "5.00"}
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="currentColor"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 2.5 15 8.5l6.6.9-4.8 4.7 1.1 6.6L12 17.5 6.1 20.7l1.1-6.6-4.8-4.7 6.6-.9Z" />
+                        </svg>
                       </span>
-                      <span className="text-[11px] text-amber-700">
+                      <span className="block text-[11px] text-amber-700">
                         {profile.shop.reviewCount ?? 0} reviews
                       </span>
                     </div>
                     <Link
-                      href="/discover"
-                      className="rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-indigo-700"
+                      href={isOwnProfile ? "/merchant" : "/products"}
+                      className="inline-flex min-h-[44px] items-center rounded-xl bg-[#ea580c] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#c2410c]"
                     >
-                      Explore Catalog
+                      {isOwnProfile ? "Merchant Panel" : "Explore Catalog"}
                     </Link>
                   </div>
                 </div>
@@ -693,7 +837,7 @@ function ProfilePageInner() {
                         href={profile.creatorProfile.portfolioUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="mt-1 inline-block text-xs font-semibold text-indigo-600 hover:underline"
+                        className="mt-1 inline-block text-xs font-semibold text-[#ea580c] hover:underline"
                       >
                         {profile.creatorProfile.portfolioUrl}
                       </a>
@@ -706,124 +850,260 @@ function ProfilePageInner() {
             </div>
           </section>
         )}
-      </main>
 
-      {/* Edit Profile Modal */}
-      {editOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-base font-bold text-slate-900">
-                Edit Profile
-              </h2>
-              <button
-                type="button"
-                onClick={() => setEditOpen(false)}
-                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100"
+        {activeTab === "settings" && isOwnProfile && (
+          <section
+            id="profile-settings-section"
+            className="ps-grid"
+            aria-label="Edit Profil dan Pengaturan Akun"
+          >
+            <div className="ps-card">
+              <div className="ps-card-head">
+                <h2 className="ps-card-title">Edit Profil</h2>
+                <p className="ps-card-sub">
+                  Perbarui nama tampilan, bio, foto avatar, dan banner profil Anda tanpa popup modal.
+                </p>
+              </div>
+
+              <div className="ps-media-preview">
+                <img
+                  src={editCoverUrl.trim() || FALLBACK_COVER}
+                  alt="Pratinjau banner profil"
+                  className="ps-preview-cover"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = FALLBACK_COVER;
+                  }}
+                />
+                <div className="ps-preview-avatar-wrap">
+                  <img
+                    src={editAvatarUrl.trim() || FALLBACK_AVATAR}
+                    alt="Pratinjau avatar profil"
+                    className="ps-preview-avatar"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = FALLBACK_AVATAR;
+                    }}
+                  />
+                </div>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleSaveProfile(e)}
+                className="ps-form"
               >
-                Close
-              </button>
+                <div className="ps-field">
+                  <label htmlFor="edit-display-name" className="ps-label">
+                    Nama Tampilan
+                  </label>
+                  <input
+                    id="edit-display-name"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={64}
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                  />
+                </div>
+
+                <div className="ps-field">
+                  <label htmlFor="edit-bio" className="ps-label">
+                    Bio
+                  </label>
+                  <textarea
+                    id="edit-bio"
+                    rows={3}
+                    maxLength={500}
+                    value={editBio}
+                    onChange={(e) => setEditBio(e.target.value)}
+                    placeholder="Ceritakan singkat tentang dirimu atau tokomu..."
+                  />
+                </div>
+
+                <div className="ps-field">
+                  <label htmlFor="edit-avatar-url" className="ps-label">
+                    URL Foto Avatar (opsional)
+                  </label>
+                  <input
+                    id="edit-avatar-url"
+                    type="text"
+                    value={editAvatarUrl}
+                    onChange={(e) => setEditAvatarUrl(e.target.value)}
+                    placeholder="https://..."
+                  />
+                </div>
+
+                <div className="ps-field">
+                  <label htmlFor="edit-cover-url" className="ps-label">
+                    URL Banner Cover (opsional)
+                  </label>
+                  <input
+                    id="edit-cover-url"
+                    type="text"
+                    value={editCoverUrl}
+                    onChange={(e) => setEditCoverUrl(e.target.value)}
+                    placeholder="https://..."
+                  />
+                </div>
+
+                {editError && (
+                  <p className="ps-error" role="alert">
+                    {editError}
+                  </p>
+                )}
+
+                <div className="ps-actions">
+                  <button
+                    type="button"
+                    className="ps-btn-outline"
+                    onClick={() => {
+                      setEditDisplayName(profile.displayName || "");
+                      setEditBio(profile.bio || "");
+                      setEditAvatarUrl(profile.avatarUrl || "");
+                      setEditCoverUrl(profile.coverPhotoUrl || "");
+                      setEditError("");
+                    }}
+                  >
+                    Reset Form
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingProfile}
+                    className="ps-btn-primary"
+                  >
+                    {isSavingProfile ? "Menyimpan..." : "Simpan Perubahan"}
+                  </button>
+                </div>
+              </form>
             </div>
 
-            <form
-              onSubmit={(e) => void handleSaveProfile(e)}
-              className="mt-4 space-y-3.5"
-            >
-              <div>
-                <label
-                  htmlFor="edit-display-name"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Display Name
-                </label>
-                <input
-                  id="edit-display-name"
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={64}
-                  value={editDisplayName}
-                  onChange={(e) => setEditDisplayName(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-600"
-                />
+            <div className="ps-stack">
+              <div className="ps-card">
+                <div className="ps-card-head">
+                  <h2 className="ps-card-title">Pengaturan Mode &amp; Peran</h2>
+                  <p className="ps-card-sub">
+                    Kelola mode aktif akun @{profile.username} dan akses panel workspace Anda.
+                  </p>
+                </div>
+
+                <div className="ps-role-list">
+                  {ROLE_ORDER.filter((role) => availableRoles.includes(role)).map(
+                    (role) => {
+                      const meta = ROLE_META[role];
+                      const active = role === activeRole;
+                      return (
+                        <div
+                          key={role}
+                          className={`ps-role-row ${active ? "active" : ""}`}
+                        >
+                          <div className="ps-role-info">
+                            <span
+                              className="ps-role-dot"
+                              style={{ backgroundColor: meta.dotColor }}
+                              aria-hidden="true"
+                            />
+                            <div>
+                              <span className="ps-role-name">
+                                {meta.pillLabel}
+                              </span>
+                              <span className="ps-role-desc">
+                                {meta.description}
+                              </span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className={
+                              active ? "ps-btn-outline" : "ps-btn-primary"
+                            }
+                            disabled={active || isSwitchingRole}
+                            onClick={() => void handleSwitchMode(role)}
+                          >
+                            {active ? "Aktif" : "Gunakan"}
+                          </button>
+                        </div>
+                      );
+                    },
+                  )}
+                </div>
+
+                {(availableRoles.includes("merchant") || isAdmin) && (
+                  <div className="ps-actions" style={{ justifyContent: "flex-start" }}>
+                    {availableRoles.includes("merchant") && (
+                      <Link href="/merchant" className="ps-btn-outline">
+                        Buka Merchant Panel
+                      </Link>
+                    )}
+                    {isAdmin && (
+                      <Link href="/admin" className="ps-btn-outline">
+                        Buka Admin Panel
+                      </Link>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <div>
-                <label
-                  htmlFor="edit-bio"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Bio
-                </label>
-                <textarea
-                  id="edit-bio"
-                  rows={3}
-                  maxLength={500}
-                  value={editBio}
-                  onChange={(e) => setEditBio(e.target.value)}
-                  placeholder="Ceritakan singkat tentang Anda..."
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-600"
-                />
-              </div>
+              <div className="ps-card">
+                <div className="ps-card-head">
+                  <h2 className="ps-card-title">Preferensi &amp; Keamanan Akun</h2>
+                  <p className="ps-card-sub">
+                    Pengaturan koleksi tersimpan, kata sandi, dan sesi login perangkat ini.
+                  </p>
+                </div>
 
-              <div>
-                <label
-                  htmlFor="edit-avatar-url"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Avatar URL
-                </label>
-                <input
-                  id="edit-avatar-url"
-                  type="text"
-                  value={editAvatarUrl}
-                  onChange={(e) => setEditAvatarUrl(e.target.value)}
-                  placeholder="https://... atau /images/avatar.jpg"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-600"
-                />
-              </div>
+                <div>
+                  <div className="ps-setting-row">
+                    <div>
+                      <span className="ps-setting-label">Postingan Tersimpan</span>
+                      <span className="ps-setting-desc">
+                        {savedPostsCount} postingan tersimpan di browser ini.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ps-btn-outline"
+                      disabled={savedPostsCount === 0}
+                      onClick={handleClearSaved}
+                    >
+                      Bersihkan
+                    </button>
+                  </div>
 
-              <div>
-                <label
-                  htmlFor="edit-cover-url"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Cover Photo URL
-                </label>
-                <input
-                  id="edit-cover-url"
-                  type="text"
-                  value={editCoverUrl}
-                  onChange={(e) => setEditCoverUrl(e.target.value)}
-                  placeholder="https://... atau /images/cover.jpg"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-600"
-                />
-              </div>
+                  <div className="ps-setting-row">
+                    <div>
+                      <span className="ps-setting-label">Kata Sandi Akun</span>
+                      <span className="ps-setting-desc">
+                        Kirim tautan reset untuk memperbarui kata sandi Anda.
+                      </span>
+                    </div>
+                    <Link href="/forgot-password" className="ps-btn-outline">
+                      Reset Password
+                    </Link>
+                  </div>
 
-              {editError && (
-                <p className="text-xs font-medium text-rose-600">{editError}</p>
-              )}
-
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setEditOpen(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingProfile}
-                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {isSavingProfile ? "Menyimpan..." : "Simpan Profil"}
-                </button>
+                  <div className="ps-setting-row">
+                    <div>
+                      <span className="ps-setting-label">Sesi Login</span>
+                      <span className="ps-setting-desc">
+                        Keluar dari akun @{profile.username} di perangkat ini.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ps-btn-danger"
+                      onClick={() => {
+                        logout();
+                        router.push("/login");
+                      }}
+                    >
+                      Keluar
+                    </button>
+                  </div>
+                </div>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
+          </section>
+        )}
+      </main>
 
       <Footer />
     </div>
@@ -834,8 +1114,11 @@ export default function ProfilePage() {
   return (
     <Suspense
       fallback={
-        <div className="profile-page-body flex-1 flex items-center justify-center p-10 text-xs text-slate-500">
-          Loading profile...
+        <div className="profile-page-body flex-1 flex flex-col">
+          <main className="creator-profile-container flex-1 py-16 text-center text-sm text-slate-500">
+            Loading profile...
+          </main>
+          <Footer />
         </div>
       }
     >

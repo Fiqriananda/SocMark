@@ -42,18 +42,18 @@ export class PostsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RbacGuard)
-  @Roles('CONTENT_CREATOR', 'MERCHANT')
+  @Roles('REGULAR_USER', 'CONTENT_CREATOR', 'MERCHANT', 'ADMIN')
   @ApiBearerAuth('JWT-auth')
   @ApiHeader({
     name: 'X-Active-Role',
-    description: 'Active role required (CONTENT_CREATOR or MERCHANT)',
+    description: 'Active role (REGULAR_USER, CONTENT_CREATOR, MERCHANT, or ADMIN)',
     required: false,
-    example: 'CONTENT_CREATOR',
+    example: 'REGULAR_USER',
   })
   @ApiOperation({
-    summary: 'Publish a new shoppable video post with product pins',
+    summary: 'Publish a new feed post (merchant may attach product pins)',
     description:
-      'Creates a new video post with optional interactive product hotspot pins. Only accessible by users with CONTENT_CREATOR or MERCHANT roles.',
+      'Creates a new feed post. Authenticated users can publish media posts; only MERCHANT active role may attach productTags.',
   })
   @ApiResponse({
     status: 201,
@@ -65,13 +65,30 @@ export class PostsController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden: Insufficient role permissions.',
+    description: 'Forbidden: Only MERCHANT may tag products or insufficient role permissions.',
   })
   create(
     @CurrentUser() user: AuthenticatedUser,
+    @ActiveRole() activeRole: string,
     @Body() dto: CreatePostDto,
   ) {
-    return this.postsService.create(user.id, dto);
+    return this.postsService.create(user.id, dto, activeRole);
+  }
+
+  @Get(':id')
+  @UseGuards(OptionalAuthGuard)
+  @ApiOperation({
+    summary: 'Get a single post with author, metrics, and tagged products',
+    description: 'Returns a single post detail for dedicated post pages.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID of the post' })
+  @ApiResponse({ status: 200, description: 'Post detail returned.' })
+  @ApiResponse({ status: 404, description: 'Post not found.' })
+  getPostById(
+    @Param('id', ParseUUIDPipe) postId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.postsService.getPostById(postId, user?.id);
   }
 
   @Get(':postId/products/:productId/quick-view')

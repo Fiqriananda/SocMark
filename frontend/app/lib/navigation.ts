@@ -7,13 +7,18 @@ export interface NavTab {
 
 export const NAV_TABS: NavTab[] = [
   { label: "Feed", href: "/", isActive: (p) => p === "/" || p.startsWith("/feed") },
-  { label: "Explore Shop", href: "/discover", isActive: (p) => p.startsWith("/discover") },
-  { label: "Live", href: "/live", live: true, isActive: (p) => p.startsWith("/live") },
-  { label: "Creators", href: "/creators", isActive: (p) => p.startsWith("/creators") },
+  { label: "Shop", href: "/products", isActive: (p) => p.startsWith("/products") },
+  { label: "Discover", href: "/discover", isActive: (p) => p.startsWith("/discover") },
+  { label: "Orders", href: "/orders", isActive: (p) => p.startsWith("/orders") },
 ];
 
-/** Routes that render their own full-screen chrome and must not get the shell navigation. */
-export const SHELL_HIDDEN_ROUTES = ["/login", "/register", "/admin"];
+export const SHELL_HIDDEN_ROUTES = [
+  "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+  "/admin",
+];
 
 export function isShellHidden(pathname: string): boolean {
   return SHELL_HIDDEN_ROUTES.some((r) => pathname === r || pathname.startsWith(`${r}/`));

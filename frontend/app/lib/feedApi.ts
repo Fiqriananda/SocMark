@@ -33,10 +33,35 @@ export interface FeedPost {
   mediaType: string;
   mediaUrl: string;
   thumbnailUrl: string | null;
+  createdAt?: string;
   author: FeedAuthor;
   metrics: { likesCount: number; commentsCount: number; sharesCount: number };
   userContext: { isLiked: boolean; isFollowing: boolean };
   taggedProducts: TaggedProduct[];
+}
+
+export interface CreatePostProductTagInput {
+  productId: string;
+  variantId?: string;
+  coordinateX: number;
+  coordinateY: number;
+}
+
+export interface CreatePostPayload {
+  caption?: string;
+  mediaType?: "IMAGE" | "VIDEO" | "CAROUSEL_IMAGE" | "TEXT";
+  mediaUrl: string;
+  thumbnailUrl: string;
+  duration?: number;
+  productTags?: CreatePostProductTagInput[];
+}
+
+export interface CatalogProductSummary {
+  id: string;
+  title: string;
+  basePrice: number;
+  storeName: string;
+  thumbnail: string;
 }
 
 export interface FeedPage {
@@ -87,7 +112,7 @@ export interface QuickViewData {
     basePrice: number;
     thumbnail: string;
     images: string[];
-    store: { id: string; name: string };
+    store: { id: string; ownerId?: string | null; name: string };
     variants: QuickViewVariant[];
   };
 }
@@ -142,7 +167,15 @@ export function fetchFeed(options: {
   params.set("feedType", options.feedType ?? "for_you");
   params.set("limit", String(options.limit ?? 10));
   if (options.cursor) params.set("cursor", options.cursor);
-  return requestJson<FeedPage>(`/api/v1/feed?${params.toString()}`);
+  return requestJson<FeedPage>(`/api/v1/feed?${params.toString()}`, {
+    cache: "no-store",
+  });
+}
+
+export function fetchPostById(postId: string): Promise<FeedPost> {
+  return requestJson<FeedPost>(`/api/v1/posts/${encodeURIComponent(postId)}`, {
+    cache: "no-store",
+  });
 }
 
 export function toggleLike(postId: string): Promise<{ isLiked: boolean; likesCount: number }> {
@@ -187,6 +220,45 @@ export function fetchQuickView(postId: string, productId: string): Promise<Quick
   );
 }
 
+export function createPost(payload: CreatePostPayload): Promise<{ id: string }> {
+  return requestJson<{ id: string }>("/api/v1/posts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+interface RawCatalogProduct {
+  id: string;
+  title?: string;
+  name?: string;
+  basePrice: number | string;
+  images?: { imageUrl?: string }[];
+  shop?: { shopName?: string; name?: string } | null;
+}
+
+export async function searchCatalogProducts(
+  search = "",
+  limit = 8,
+): Promise<CatalogProductSummary[]> {
+  const params = new URLSearchParams({
+    page: "1",
+    limit: String(limit),
+    sort: "latest",
+  });
+  if (search.trim()) params.set("search", search.trim());
+  const payload = await requestJson<{ data?: RawCatalogProduct[] }>(
+    `/api/v1/products?${params.toString()}`,
+  );
+  const items = Array.isArray(payload?.data) ? payload.data : [];
+  return items.map((item) => ({
+    id: item.id,
+    title: item.title || item.name || "Produk SocMark",
+    basePrice: Number(item.basePrice) || 0,
+    storeName: item.shop?.shopName || item.shop?.name || "SocMark Store",
+    thumbnail: item.images?.[0]?.imageUrl || FALLBACK_IMAGE,
+  }));
+}
+
 /* ------------------------------------------------------------------ */
 /* Display helpers                                                     */
 /* ------------------------------------------------------------------ */
@@ -199,10 +271,15 @@ export function formatPrice(value: number): string {
 
 export const FALLBACK_IMAGE = "/images/cover.jpg";
 
-/** Best still image for a post card (thumbnail, else the media itself when it is an image). */
 export function postImage(post: FeedPost): string {
-  if (post.thumbnailUrl) return post.thumbnailUrl;
-  if (post.mediaType !== "VIDEO" && post.mediaUrl) return post.mediaUrl;
+  const thumb = post.thumbnailUrl?.trim() || "";
+  if (thumb && !thumb.includes("storage.socmark.id")) return thumb;
+  if (post.mediaType !== "VIDEO" && post.mediaUrl && !post.mediaUrl.includes("storage.socmark.id")) {
+    return post.mediaUrl;
+  }
+  const taggedThumb = post.taggedProducts[0]?.product.thumbnail?.trim() || "";
+  if (taggedThumb) return taggedThumb;
+  if (thumb) return thumb;
   return FALLBACK_IMAGE;
 }
 

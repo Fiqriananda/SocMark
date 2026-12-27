@@ -21,11 +21,13 @@ const COMMENT_AUTHOR_SELECT = {
 export class PostsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /**
-   * Create a new shoppable video post with product pins.
-   * Only CONTENT_CREATOR or MERCHANT can execute this.
-   */
-  async create(userId: string, dto: CreatePostDto) {
+  async create(userId: string, dto: CreatePostDto, activeRole = 'REGULAR_USER') {
+    if (dto.productTags && dto.productTags.length > 0 && activeRole !== 'MERCHANT') {
+      throw new ForbiddenException(
+        'Hanya akun Merchant yang dapat menautkan produk pada postingan',
+      );
+    }
+
     if (dto.productTags && dto.productTags.length > 0) {
       for (const tag of dto.productTags) {
         let product = null;
@@ -264,6 +266,7 @@ export class PostsService {
         mediaType: post.mediaType,
         mediaUrl: post.mediaUrl,
         thumbnailUrl: post.thumbnailUrl,
+        createdAt: post.createdAt,
         playbackMetadata: post.playbackMetadata,
         author: {
           userId: post.user.id,
@@ -314,6 +317,127 @@ export class PostsService {
       data,
       nextCursor,
       hasMore,
+    };
+  }
+
+  async getPostById(postId: string, currentUserId?: string) {
+    const post = await this.prisma.post.findUnique({
+      where: { id: postId },
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+            userRoles: {
+              where: { status: 'ACTIVE' },
+              select: { roleId: true },
+            },
+          },
+        },
+        productTags: {
+          where: {
+            isActive: true,
+            product: { status: 'active' },
+          },
+          include: {
+            product: {
+              include: {
+                shop: {
+                  select: {
+                    id: true,
+                    shopName: true,
+                    ownerId: true,
+                  },
+                },
+                images: {
+                  take: 1,
+                  orderBy: { sortOrder: 'asc' },
+                  select: { imageUrl: true },
+                },
+              },
+            },
+            variant: true,
+          },
+        },
+      },
+    });
+
+    if (!post) {
+      throw new NotFoundException('Postingan tidak ditemukan');
+    }
+
+    let isLiked = false;
+    let isFollowing = false;
+    if (currentUserId) {
+      const [like, follow] = await Promise.all([
+        this.prisma.postLike.findUnique({
+          where: { userId_postId: { userId: currentUserId, postId: post.id } },
+          select: { postId: true },
+        }),
+        this.prisma.userFollows.findMany({
+          where: { followerId: currentUserId, followingId: post.userId },
+          select: { followingId: true },
+          take: 1,
+        }),
+      ]);
+      isLiked = Boolean(like);
+      isFollowing = follow.length > 0;
+    }
+
+    return {
+      id: post.id,
+      caption: post.caption,
+      mediaType: post.mediaType,
+      mediaUrl: post.mediaUrl,
+      thumbnailUrl: post.thumbnailUrl,
+      createdAt: post.createdAt,
+      playbackMetadata: post.playbackMetadata,
+      author: {
+        userId: post.user.id,
+        username: post.user.username,
+        displayName: post.user.displayName,
+        avatarUrl: post.user.avatarUrl,
+        roles: post.user.userRoles.map((r) => r.roleId),
+      },
+      metrics: {
+        likesCount: post.likesCount ?? 0,
+        commentsCount: post.commentsCount ?? 0,
+        sharesCount: post.sharesCount ?? 0,
+      },
+      userContext: {
+        isLiked,
+        isFollowing,
+      },
+      taggedProducts: post.productTags.map((tag) => ({
+        tagId: tag.id,
+        coordinate: {
+          x: Number(tag.coordinateX),
+          y: Number(tag.coordinateY),
+        },
+        displayTime: {
+          start: Number(tag.timeStartSec ?? 0),
+          end: tag.timeEndSec ? Number(tag.timeEndSec) : null,
+        },
+        product: {
+          id: tag.product.id,
+          name: tag.product.title,
+          basePrice: Number(tag.product.basePrice),
+          status: tag.product.status,
+          storeName: tag.product.shop?.shopName || 'SocMark Store',
+          thumbnail: tag.product.images?.[0]?.imageUrl || '',
+          variant: tag.variant
+            ? {
+                id: tag.variant.id,
+                name: tag.variant.variantName,
+                price:
+                  Number(tag.product.basePrice) +
+                  Number(tag.variant.priceAdjustment || 0),
+              }
+            : null,
+        },
+      })),
     };
   }
 
@@ -399,6 +523,7 @@ export class PostsService {
         images: product.images.map((img) => img.imageUrl),
         store: {
           id: product.shop?.id || product.shopId,
+          ownerId: product.shop?.ownerId || null,
           name: product.shop?.shopName || 'SocMark Store',
           originSubdistrictId: 3215,
         },

@@ -1,21 +1,27 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
 import { RbacGuard } from '../common/guards/rbac.guard.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
-import { ActiveRole, CurrentUser } from '../common/decorators/active-role.decorator.js';
+import { CurrentUser } from '../common/decorators/active-role.decorator.js';
+import { UpdateShopDto } from './dto/update-shop.dto.js';
+import { RbacService } from './rbac.service.js';
 
 @Controller('api/v1')
 @UseGuards(RbacGuard)
 export class ProtectedSampleController {
-  /**
-   * Only MERCHANT can access merchant dashboard and fulfillment
-   */
+  constructor(private readonly rbacService: RbacService) {}
+
   @Get('merchant/dashboard')
   @Roles('MERCHANT')
-  getMerchantDashboard(@CurrentUser() user: any, @ActiveRole() role: string) {
-    return {
-      message: 'Welcome to merchant dashboard',
-      merchantId: user.id,
-      role,
-    };
+  getMerchantDashboard(@CurrentUser() user: { id: string }) {
+    return this.rbacService.getMerchantDashboard(user.id);
+  }
+
+  @Patch('merchant/shop')
+  @Roles('MERCHANT')
+  updateMerchantShop(
+    @CurrentUser() user: { id: string },
+    @Body() dto: UpdateShopDto,
+  ) {
+    return this.rbacService.updateMerchantShop(user.id, dto);
   }
 }

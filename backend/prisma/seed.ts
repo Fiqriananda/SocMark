@@ -87,6 +87,20 @@ async function main() {
     },
   });
 
+  const superUser = await prisma.user.upsert({
+    where: { email: 'super@socmark.id' },
+    update: { displayName: 'Super SocMark', role: 'admin', isVerified: true, status: 'active' },
+    create: {
+      username: 'super_socmark',
+      email: 'super@socmark.id',
+      passwordHash: demoPasswordHash,
+      displayName: 'Super SocMark',
+      role: 'admin',
+      status: 'active',
+      isVerified: true,
+    },
+  });
+
   const roleAssignments: Array<{ userId: string; roleId: string }> = [
     { userId: adminUser.id, roleId: 'ADMIN' },
     { userId: adminUser.id, roleId: 'REGULAR_USER' },
@@ -94,6 +108,10 @@ async function main() {
     { userId: merchantUser.id, roleId: 'CONTENT_CREATOR' },
     { userId: merchantUser.id, roleId: 'REGULAR_USER' },
     { userId: buyerUser.id, roleId: 'REGULAR_USER' },
+    { userId: superUser.id, roleId: 'ADMIN' },
+    { userId: superUser.id, roleId: 'MERCHANT' },
+    { userId: superUser.id, roleId: 'CONTENT_CREATOR' },
+    { userId: superUser.id, roleId: 'REGULAR_USER' },
   ];
 
   for (const assignment of roleAssignments) {
@@ -103,6 +121,20 @@ async function main() {
       create: { ...assignment, status: 'ACTIVE' },
     });
   }
+
+  await prisma.creatorProfile.upsert({
+    where: { userId: superUser.id },
+    update: {
+      contentNiche: ['Fashion', 'Tech', 'Lifestyle'],
+      status: 'APPROVED',
+    },
+    create: {
+      userId: superUser.id,
+      contentNiche: ['Fashion', 'Tech', 'Lifestyle'],
+      socialLinks: {},
+      status: 'APPROVED',
+    },
+  });
 
   console.log('3/4 Seeding categories & demo shop...');
   const electronics = await prisma.category.upsert({
@@ -138,6 +170,22 @@ async function main() {
       description: 'Curated everyday electronics, apparel, and minimalist essentials.',
       ratingAvg: 4.9,
       reviewCount: 128,
+    },
+  });
+
+  await prisma.shop.upsert({
+    where: { ownerId: superUser.id },
+    update: {
+      shopName: 'Super SocMark Store',
+      slug: 'super-socmark-store',
+    },
+    create: {
+      ownerId: superUser.id,
+      shopName: 'Super SocMark Store',
+      slug: 'super-socmark-store',
+      description: 'Official all-in-one demo store for super account testing.',
+      ratingAvg: 5.0,
+      reviewCount: 1,
     },
   });
 

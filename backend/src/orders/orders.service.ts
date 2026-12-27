@@ -11,6 +11,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { DisputeOrderDto } from './dto/dispute-order.dto.js';
 import { ListOrdersDto } from './dto/list-orders.dto.js';
 import { ShipOrderDto } from './dto/ship-order.dto.js';
+import {
+  BulkUpdateOrderStatusDto,
+  UpdateOrderStatusDto,
+} from './dto/update-order-status.dto.js';
 
 const orderIncludes = {
   items: {
@@ -56,6 +60,17 @@ const DISPUTABLE_STATUSES: readonly OrderStatus[] = [
   OrderStatus.shipped,
   OrderStatus.delivered,
 ];
+
+const MERCHANT_STATUS_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  [OrderStatus.pending_payment]: [OrderStatus.cancelled],
+  [OrderStatus.paid]: [OrderStatus.processing, OrderStatus.shipped, OrderStatus.cancelled],
+  [OrderStatus.processing]: [OrderStatus.shipped, OrderStatus.cancelled],
+  [OrderStatus.shipped]: [OrderStatus.delivered],
+  [OrderStatus.delivered]: [OrderStatus.completed],
+  [OrderStatus.completed]: [],
+  [OrderStatus.disputed]: [],
+  [OrderStatus.cancelled]: [],
+};
 
 function formatShortTimestamp(value?: Date | string | null): string {
   if (!value) return '--';
@@ -366,6 +381,146 @@ export class OrdersService {
     });
 
     return serializeOrder(updated);
+  }
+
+  async updateOrderStatus(
+    userId: string,
+    orderId: string,
+    dto: UpdateOrderStatusDto,
+  ) {
+    const order = await this.findOrderOrThrow(orderId);
+
+    if (order.shop?.ownerId !== userId) {
+      throw new ForbiddenException(
+        'You can only update orders from your own shop',
+      );
+    }
+
+    const targetStatus = dto.status;
+    if (order.status === targetStatus) {
+      throw new BadRequestException(
+        `Order is already in "${targetStatus}" status`,
+      );
+    }
+
+    const allowedNext = MERCHANT_STATUS_TRANSITIONS[order.status] ?? [];
+    if (!allowedNext.includes(targetStatus)) {
+      throw new BadRequestException(
+        `Cannot transition order from "${order.status}" to "${targetStatus}"`,
+      );
+    }
+
+    const nextCarrier =
+      dto.shippingCarrier?.trim() || order.shippingCarrier?.trim() || null;
+    const nextTracking =
+      dto.trackingNumber?.trim() || order.trackingNumber?.trim() || null;
+
+    if (targetStatus === OrderStatus.shipped && (!nextCarrier || !nextTracking)) {
+      throw new BadRequestException(
+        'Shipping carrier and tracking number are required when marking order as shipped',
+      );
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const updateData: {
+        status: OrderStatus;
+        shippingCarrier?: string;
+        trackingNumber?: string;
+      } = { status: targetStatus };
+
+      if (targetStatus === OrderStatus.shipped && nextCarrier && nextTracking) {
+        updateData.shippingCarrier = nextCarrier;
+        updateData.trackingNumber = nextTracking;
+      }
+
+      const result = await tx.order.updateMany({
+        where: {
+          id: order.id,
+          status: order.status,
+        },
+        data: updateData,
+      });
+
+      if (result.count === 0) {
+        throw new ConflictException(
+          'Order status has changed concurrently and could not be updated',
+        );
+      }
+
+      if (targetStatus === OrderStatus.cancelled) {
+        for (const item of order.items ?? []) {
+          if (item.variantId && item.quantity > 0) {
+            await tx.productVariant.update({
+              where: { id: item.variantId },
+              data: { inventoryQuantity: { increment: item.quantity } },
+            });
+          }
+        }
+        if (order.escrowTransaction) {
+          await tx.escrowTransaction.update({
+            where: { orderId: order.id },
+            data: {
+              paymentStatus: PaymentStatus.refunded,
+              payoutReleaseDue: null,
+              releasedAt: null,
+            },
+          });
+        }
+      }
+
+      if (targetStatus === OrderStatus.completed && order.escrowTransaction) {
+        await tx.escrowTransaction.update({
+          where: { orderId: order.id },
+          data: {
+            paymentStatus: PaymentStatus.released_to_seller,
+            releasedAt: new Date(),
+          },
+        });
+      }
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: orderIncludes,
+      });
+    });
+
+    return serializeOrder(updated);
+  }
+
+  async bulkUpdateOrderStatus(userId: string, dto: BulkUpdateOrderStatusDto) {
+    const uniqueIds = Array.from(
+      new Set(dto.orderIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    const results: Array<{
+      orderId: string;
+      ok: boolean;
+      status?: OrderStatus;
+      error?: string;
+    }> = [];
+
+    for (const orderId of uniqueIds) {
+      try {
+        const updated = await this.updateOrderStatus(userId, orderId, {
+          status: dto.status,
+          shippingCarrier: dto.shippingCarrier,
+          trackingNumber: dto.trackingNumber,
+        });
+        results.push({ orderId, ok: true, status: updated.status });
+      } catch (err) {
+        results.push({
+          orderId,
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to update order',
+        });
+      }
+    }
+
+    const updatedCount = results.filter((r) => r.ok).length;
+    return {
+      updatedCount,
+      failedCount: results.length - updatedCount,
+      results,
+    };
   }
 
   /**
