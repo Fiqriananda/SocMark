@@ -870,3 +870,105 @@ export async function payCheckoutOrder(
     'Failed to confirm escrow payment.',
   );
 }
+
+// ================= Creator Onboarding & Merchant KYC API (#74) =================
+
+export interface UserRoleEntryDto {
+  roleId: string;
+  name: string;
+  description: string;
+  status: string;
+  metadata: Record<string, unknown> | null;
+}
+
+export interface MyRolesResponseDto {
+  activeRole: string;
+  roles: UserRoleEntryDto[];
+  context: {
+    store: {
+      id: string;
+      shopName: string;
+      slug: string;
+    } | null;
+  };
+}
+
+export interface CreatorOnboardingPayload {
+  contentNiche: string[];
+  socialLinks?: Record<string, string>;
+  portfolioUrl?: string;
+}
+
+export interface CreatorOnboardingResponseDto {
+  message: string;
+  profile: {
+    id: string;
+    userId: string;
+    contentNiche: string[];
+    socialLinks: Record<string, string>;
+    portfolioUrl: string | null;
+    status: string;
+  };
+  role: string;
+  status: string;
+}
+
+export interface MerchantKycPayload {
+  storeName: string;
+  storeSlug: string;
+  idCardNumber: string;
+  taxIdNumber?: string;
+  bankAccount: {
+    bankName: string;
+    accountNumber: string;
+    holderName: string;
+  };
+  warehouseAddress: {
+    subDistrictId: string;
+    postalCode: string;
+    address: string;
+    latitude?: number;
+    longitude?: number;
+  };
+  documents: Record<string, string>;
+}
+
+export interface MerchantKycResponseDto {
+  message: string;
+  kycId: string;
+  status: string;
+}
+
+export async function fetchMyRoles(): Promise<MyRolesResponseDto> {
+  return requestApiJson<MyRolesResponseDto>(
+    '/api/v1/me/roles',
+    { method: 'GET' },
+    'Gagal memuat daftar role akun.',
+  );
+}
+
+export async function submitCreatorOnboarding(
+  payload: CreatorOnboardingPayload,
+): Promise<CreatorOnboardingResponseDto> {
+  return requestApiJson<CreatorOnboardingResponseDto>(
+    '/api/v1/onboarding/creator',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Gagal mengirim pendaftaran Creator.',
+  );
+}
+
+export async function submitMerchantKyc(
+  payload: MerchantKycPayload,
+): Promise<MerchantKycResponseDto> {
+  return requestApiJson<MerchantKycResponseDto>(
+    '/api/v1/onboarding/merchant/kyc',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    'Gagal mengirim dokumen KYC Merchant.',
+  );
+}

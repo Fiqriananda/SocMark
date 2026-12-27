@@ -90,12 +90,12 @@ export default function MobileBottomDock() {
                   Pengaturan Akun
                 </Link>
                 {!user.roles.includes("merchant") && (
-                  <Link href="/merchant/kyc" className="gn-popover-link" onClick={closeSheet}>
+                  <Link href="/onboarding?tab=merchant" className="gn-popover-link" onClick={closeSheet}>
                     Daftar Jadi Merchant Resmi (KYC)
                   </Link>
                 )}
                 {!user.roles.includes("creator") && (
-                  <Link href="/creator/join" className="gn-popover-link" onClick={closeSheet}>
+                  <Link href="/onboarding?tab=creator" className="gn-popover-link" onClick={closeSheet}>
                     Gabung Program Kreator
                   </Link>
                 )}

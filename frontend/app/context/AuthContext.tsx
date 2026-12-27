@@ -13,6 +13,7 @@ import {
 import { apiFetch, HAS_API } from "../lib/api";
 import {
   isActiveRole,
+  ROLE_META,
   rolesFromDbRole,
   type ActiveRole,
   type DbRole,
@@ -37,6 +38,10 @@ export interface SessionUser {
 
 export type AuthStatus = "loading" | "guest" | "authenticated";
 
+interface PrefetchedRolesPayload {
+  roles?: Array<{ roleId?: string; status?: string }>;
+}
+
 interface AuthContextValue {
   status: AuthStatus;
   user: SessionUser | null;
@@ -45,6 +50,7 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
   switchRole: (target: ActiveRole) => Promise<void>;
+  refreshRoles: (prefetched?: PrefetchedRolesPayload) => Promise<ActiveRole[]>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -53,7 +59,21 @@ interface JwtPayload {
   sub?: string;
   username?: string;
   role?: DbRole;
+  roles?: string[];
   exp?: number;
+}
+
+function mapApiRoleIds(roleIds: string[]): ActiveRole[] {
+  const nextSet = new Set<ActiveRole>(["buyer"]);
+  for (const roleId of roleIds) {
+    if (roleId === "CONTENT_CREATOR") nextSet.add("creator");
+    if (roleId === "MERCHANT") nextSet.add("merchant");
+    if (roleId === "ADMIN") {
+      nextSet.add("creator");
+      nextSet.add("merchant");
+    }
+  }
+  return Array.from(nextSet);
 }
 
 function userFromToken(token: string): SessionUser | null {
@@ -61,12 +81,16 @@ function userFromToken(token: string): SessionUser | null {
   if (!payload?.sub) return null;
   if (payload.exp && payload.exp * 1000 < Date.now()) return null;
   const username = payload.username ?? "user";
+  const roles =
+    Array.isArray(payload.roles) && payload.roles.length > 0
+      ? mapApiRoleIds(payload.roles)
+      : rolesFromDbRole(payload.role);
   return {
     id: payload.sub,
     username,
     displayName: username,
     avatarUrl: null,
-    roles: rolesFromDbRole(payload.role),
+    roles,
   };
 }
 
@@ -102,6 +126,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [activeRole, setActiveRole] = useState<ActiveRole>("buyer");
   const [isSwitchingRole, setIsSwitchingRole] = useState(false);
   const activeRoleRef = useRef<ActiveRole>("buyer");
+  const userRef = useRef<SessionUser | null>(null);
+  const sessionVersionRef = useRef(0);
+
+  const setSessionUser = useCallback((next: SessionUser | null) => {
+    userRef.current = next;
+    setUser(next);
+  }, []);
 
   const applyRole = useCallback((role: ActiveRole) => {
     activeRoleRef.current = role;
@@ -118,17 +149,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     /* eslint-disable react-hooks/set-state-in-effect -- one-time client-only rehydration from localStorage */
     if (!token || !resolved) {
-      setUser(null);
+      setSessionUser(null);
       setStatus("guest");
       return;
     }
     const savedRole = readStorage(STORAGE_KEYS.activeRole);
     const role = isActiveRole(savedRole) && resolved.roles.includes(savedRole) ? savedRole : "buyer";
-    setUser(resolved);
+    setSessionUser(resolved);
     applyRole(role);
     setStatus("authenticated");
     /* eslint-enable react-hooks/set-state-in-effect */
-  }, [applyRole]);
+  }, [applyRole, setSessionUser]);
 
   // Keep tabs in sync (login/logout/role switch in another tab).
   useEffect(() => {
@@ -138,13 +169,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setActiveRole(event.newValue);
       }
       if (event.key === STORAGE_KEYS.token && !event.newValue) {
-        setUser(null);
+        sessionVersionRef.current += 1;
+        setSessionUser(null);
         setStatus("guest");
       }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, []);
+  }, [setSessionUser]);
 
   const login = useCallback(
     async (email: string, password: string) => {
@@ -170,30 +202,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         nextUser = demoUser(email);
       }
 
+      sessionVersionRef.current += 1;
       writeStorage(STORAGE_KEYS.token, token);
       writeStorage(STORAGE_KEYS.user, JSON.stringify(nextUser));
-      setUser(nextUser);
+      setSessionUser(nextUser);
       applyRole("buyer");
       setStatus("authenticated");
     },
-    [applyRole],
+    [applyRole, setSessionUser],
   );
 
   const logout = useCallback(() => {
+    sessionVersionRef.current += 1;
     writeStorage(STORAGE_KEYS.token, null);
     writeStorage(STORAGE_KEYS.user, null);
     writeStorage(STORAGE_KEYS.activeRole, null);
     writeRoleCookie(null);
     activeRoleRef.current = "buyer";
     setActiveRole("buyer");
-    setUser(null);
+    setSessionUser(null);
     setStatus("guest");
-  }, []);
+  }, [setSessionUser]);
 
   const switchRole = useCallback(
     async (target: ActiveRole) => {
       const previous = activeRoleRef.current;
-      if (target === previous || !user || !user.roles.includes(target)) return;
+      const currentUser = userRef.current;
+      if (target === previous || !currentUser || !currentUser.roles.includes(target)) return;
 
       // Optimistic: header/pill update instantly, no page reload.
       applyRole(target);
@@ -203,7 +238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (HAS_API) {
           const res = await apiFetch("/api/v1/me/switch-role", {
             method: "POST",
-            body: JSON.stringify({ role: target }),
+            body: JSON.stringify({ role: ROLE_META[target].apiRole }),
           });
           // 404/501: endpoint not shipped yet -> keep the local switch.
           if (res.status === 401 || res.status === 403) {
@@ -223,12 +258,71 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsSwitchingRole(false);
       }
     },
-    [applyRole, user],
+    [applyRole],
+  );
+
+  const refreshRoles = useCallback(
+    async (prefetched?: PrefetchedRolesPayload): Promise<ActiveRole[]> => {
+      const currentUser = userRef.current;
+      if (!currentUser) return [];
+
+      if (!HAS_API) {
+        return currentUser.roles;
+      }
+
+      const reqVersion = sessionVersionRef.current;
+
+      try {
+        let data: PrefetchedRolesPayload | null = prefetched ?? null;
+
+        if (!data) {
+          const res = await apiFetch("/api/v1/me/roles", { method: "GET" });
+          if (!res.ok) {
+            return userRef.current?.roles ?? currentUser.roles;
+          }
+          data = (await res.json().catch(() => null)) as PrefetchedRolesPayload | null;
+        }
+
+        // Abort write if user logged out or switched sessions while request was in flight.
+        if (sessionVersionRef.current !== reqVersion || !readStorage(STORAGE_KEYS.token)) {
+          return [];
+        }
+
+        if (!Array.isArray(data?.roles)) {
+          return userRef.current?.roles ?? currentUser.roles;
+        }
+
+        const activeIds = data.roles
+          .filter((entry) => entry.status === "ACTIVE" && typeof entry.roleId === "string")
+          .map((entry) => entry.roleId as string);
+        const nextRoles = mapApiRoleIds(activeIds);
+
+        const latestUser = userRef.current;
+        if (!latestUser) return [];
+
+        const updatedUser: SessionUser = { ...latestUser, roles: nextRoles };
+        writeStorage(STORAGE_KEYS.user, JSON.stringify(updatedUser));
+        setSessionUser(updatedUser);
+        return nextRoles;
+      } catch {
+        return userRef.current?.roles ?? currentUser.roles;
+      }
+    },
+    [setSessionUser],
   );
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, user, activeRole, isSwitchingRole, login, logout, switchRole }),
-    [status, user, activeRole, isSwitchingRole, login, logout, switchRole],
+    () => ({
+      status,
+      user,
+      activeRole,
+      isSwitchingRole,
+      login,
+      logout,
+      switchRole,
+      refreshRoles,
+    }),
+    [status, user, activeRole, isSwitchingRole, login, logout, switchRole, refreshRoles],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
