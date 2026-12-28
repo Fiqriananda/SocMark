@@ -32,9 +32,9 @@ export const ROLE_META: Record<ActiveRole, RoleMeta> = {
     id: "creator",
     apiRole: "CONTENT_CREATOR",
     pillLabel: "Creator Studio",
-    description: "Posting konten dan kelola komunitas",
+    description: "Promosikan produk affiliate dan pantau komisi",
     dotColor: "#ea580c",
-    workspace: { label: "Feed Studio", href: "/feed" },
+    workspace: { label: "Creator Studio", href: "/creator" },
   },
   merchant: {
     id: "merchant",

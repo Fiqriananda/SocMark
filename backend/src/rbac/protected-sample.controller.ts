@@ -24,4 +24,10 @@ export class ProtectedSampleController {
   ) {
     return this.rbacService.updateMerchantShop(user.id, dto);
   }
+
+  @Get('creator/dashboard')
+  @Roles('CONTENT_CREATOR')
+  getCreatorDashboard(@CurrentUser() user: { id: string }) {
+    return this.rbacService.getCreatorDashboard(user.id);
+  }
 }

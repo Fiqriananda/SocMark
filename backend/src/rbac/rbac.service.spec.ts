@@ -32,6 +32,21 @@ describe('RbacService', () => {
         findUnique: vi.fn(),
         create: vi.fn(),
       },
+      post: {
+        findMany: vi.fn(),
+      },
+      product: {
+        findMany: vi.fn(),
+      },
+      conversation: {
+        findMany: vi.fn(),
+      },
+      feedAttributionEvent: {
+        findMany: vi.fn(),
+      },
+      cartItem: {
+        findMany: vi.fn(),
+      },
     } as unknown as PrismaService;
 
     jwtService = {
@@ -212,6 +227,82 @@ describe('RbacService', () => {
       await expect(
         service.updateMerchantShop('u1', { slug: 'taken-slug' }),
       ).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe('getCreatorDashboard', () => {
+    it('returns affiliate metrics, commission estimate, and catalog for creator', async () => {
+      vi.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+        id: 'c1',
+        username: 'creator_pro',
+        displayName: 'Creator Pro',
+        avatarUrl: null,
+        bio: 'Tech reviewer',
+        isVerified: true,
+        creatorProfile: {
+          id: 'cp-1',
+          contentNiche: ['Tech', 'Fashion'],
+          socialLinks: { instagram: 'https://instagram.com/creator_pro' },
+          portfolioUrl: 'https://creator.pro',
+          status: 'APPROVED',
+        },
+        _count: { followers: 120, following: 15 },
+      } as any);
+      vi.spyOn(prisma.post, 'findMany').mockResolvedValue([
+        {
+          id: 'p1',
+          caption: 'Review hoodie',
+          mediaType: 'IMAGE',
+          thumbnailUrl: 'https://img.jpg',
+          likesCount: 40,
+          commentsCount: 5,
+          sharesCount: 2,
+          createdAt: new Date(),
+          productTags: [
+            {
+              productId: 'prod-1',
+              product: {
+                id: 'prod-1',
+                title: 'Heavy Hoodie',
+                basePrice: 100,
+                status: 'active',
+                images: [{ imageUrl: 'https://hoodie.jpg' }],
+                shop: { shopName: 'Sunday Supply', slug: 'sunday-supply' },
+              },
+            },
+          ],
+        },
+      ] as any);
+      vi.spyOn(prisma.product, 'findMany').mockResolvedValue([
+        {
+          id: 'prod-1',
+          title: 'Heavy Hoodie',
+          basePrice: 100,
+          category: { name: 'Fashion' },
+          images: [{ imageUrl: 'https://hoodie.jpg' }],
+          shop: { id: 's1', ownerId: 'm1', shopName: 'Sunday Supply', slug: 'sunday-supply' },
+          variants: [{ inventoryQuantity: 10 }],
+        },
+      ] as any);
+      vi.spyOn(prisma.conversation, 'findMany').mockResolvedValue([] as any);
+      vi.spyOn(prisma.feedAttributionEvent, 'findMany').mockResolvedValue([
+        { postId: 'p1', productId: 'prod-1', eventType: 'TAG_CLICK', createdAt: new Date() },
+        { postId: 'p1', productId: 'prod-1', eventType: 'QUICK_CART_ADD', createdAt: new Date() },
+      ] as any);
+      vi.spyOn(prisma.cartItem, 'findMany').mockResolvedValue([
+        { productId: 'prod-1', quantity: 2, product: { basePrice: 100 } },
+      ] as any);
+
+      const result = await service.getCreatorDashboard('c1');
+
+      expect(result.profile.username).toBe('creator_pro');
+      expect(result.stats.tagClicks).toBe(1);
+      expect(result.stats.quickCartAdds).toBe(1);
+      expect(result.stats.attributedGmv).toBe(200);
+      expect(result.stats.estimatedCommission).toBe(10);
+      expect(result.dailyActivity).toHaveLength(7);
+      expect(result.topTaggedProducts).toHaveLength(1);
+      expect(result.affiliateCatalog).toHaveLength(1);
     });
   });
 });

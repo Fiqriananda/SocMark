@@ -203,7 +203,7 @@ function PostComposerCard({
   onConsumeOpenPicker: () => void;
 }) {
   const { status, user, activeRole } = useAuth();
-  const canTagProducts = activeRole === "merchant";
+  const canTagProducts = activeRole === "merchant" || activeRole === "creator";
   const [caption, setCaption] = useState("");
   const [mediaUrl, setMediaUrl] = useState("");
   const [showProductPicker, setShowProductPicker] = useState(false);
@@ -214,6 +214,62 @@ function PostComposerCard({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [submitSuccess, setSubmitSuccess] = useState("");
+
+  useEffect(() => {
+    if (!canTagProducts || status !== "authenticated") return;
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const promoteId = params.get("promoteProduct")?.trim();
+    if (!promoteId) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001"}/api/v1/products/${encodeURIComponent(promoteId)}`,
+        );
+        if (!res.ok || cancelled) return;
+        const prod = (await res.json()) as {
+          id: string;
+          title?: string;
+          name?: string;
+          basePrice?: number | string;
+          thumbnail?: string | null;
+          images?: Array<{ imageUrl?: string }>;
+          shop?: { shopName?: string } | null;
+        };
+        if (cancelled || !prod?.id) return;
+        onExpandedChange(true);
+        setShowProductPicker(true);
+        setSelectedTags((prev) =>
+          prev.some((t) => t.product.id === prod.id)
+            ? prev
+            : [
+                ...prev,
+                {
+                  product: {
+                    id: prod.id,
+                    title: prod.title || prod.name || "Produk SocMark",
+                    basePrice: Number(prod.basePrice) || 0,
+                    storeName: prod.shop?.shopName || "SocMark Shop",
+                    thumbnail:
+                      prod.images?.[0]?.imageUrl ||
+                      prod.thumbnail ||
+                      FALLBACK_IMAGE,
+                  },
+                  x: 50,
+                  y: 50,
+                },
+              ],
+        );
+      } catch {
+        void 0;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canTagProducts, status, onExpandedChange]);
 
   useEffect(() => {
     if (!expanded || !openPickerOnExpand || !canTagProducts) return;
@@ -400,7 +456,9 @@ function PostComposerCard({
             }}
           >
             {canTagProducts
-              ? "Bagikan konten toko atau tautkan produk hari ini..."
+              ? activeRole === "creator"
+                ? "Buat review produk affiliate atau bagikan konten hari ini..."
+                : "Bagikan konten toko atau tautkan produk hari ini..."
               : "Bagikan foto atau cerita hari ini..."}
           </button>
           {canTagProducts && (
@@ -647,7 +705,7 @@ function PostComposerCard({
                 </button>
               ) : (
                 <span className="ig-comment-note">
-                  Postingan media (tautan produk khusus Merchant)
+                  Postingan media (tautan produk untuk Creator Affiliate &amp; Merchant)
                 </span>
               )}
             </div>
@@ -1718,7 +1776,7 @@ export default function FeedView() {
                 >
                   Buat Postingan Baru
                 </button>
-                {activeRole === "merchant" && (
+                {(activeRole === "merchant" || activeRole === "creator") && (
                   <button
                     type="button"
                     className="ig-btn-secondary"
@@ -1728,8 +1786,20 @@ export default function FeedView() {
                       window.scrollTo({ top: 0, behavior: "smooth" });
                     }}
                   >
-                    Post dengan Tautan Produk
+                    {activeRole === "creator"
+                      ? "Post Produk Affiliate"
+                      : "Post dengan Tautan Produk"}
                   </button>
+                )}
+                {activeRole === "creator" && (
+                  <Link href="/creator" className="ig-btn-secondary" style={{ textDecoration: "none", textAlign: "center" }}>
+                    Buka Creator Studio
+                  </Link>
+                )}
+                {activeRole === "merchant" && (
+                  <Link href="/merchant" className="ig-btn-secondary" style={{ textDecoration: "none", textAlign: "center" }}>
+                    Buka Merchant Panel
+                  </Link>
                 )}
               </>
             ) : (

@@ -11,6 +11,35 @@ import { CreatorOnboardingDTO } from './dto/creator-onboarding.dto.js';
 import { MerchantKycDTO } from './dto/merchant-kyc.dto.js';
 import { UpdateShopDto } from './dto/update-shop.dto.js';
 
+const CREATOR_COMMISSION_RATE = 0.05;
+const SHORT_DAYS_ID = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+
+function buildLast7DayBuckets() {
+  const today = new Date();
+  const buckets: Array<{ date: string; label: string }> = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const d = new Date(today);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - offset);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    buckets.push({
+      date: `${yyyy}-${mm}-${dd}`,
+      label: `${SHORT_DAYS_ID[d.getDay()]} ${dd}`,
+    });
+  }
+  return buckets;
+}
+
+function toLocalDateKey(value: Date | string): string {
+  const d = value instanceof Date ? value : new Date(value);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 @Injectable()
 export class RbacService {
   constructor(
@@ -345,6 +374,12 @@ export class RbacService {
           ordersByStatus: {},
         },
         recentOrders: [],
+        revenueTrend: buildLast7DayBuckets().map((b) => ({
+          date: b.date,
+          label: b.label,
+          revenue: 0,
+          orders: 0,
+        })),
         products: [],
         lowStockVariants: [],
         recentPosts: [],
@@ -364,6 +399,7 @@ export class RbacService {
         select: {
           status: true,
           totalAmount: true,
+          createdAt: true,
           escrowTransaction: {
             select: {
               paymentStatus: true,
@@ -626,6 +662,29 @@ export class RbacService {
       };
     });
 
+    const trendBuckets = buildLast7DayBuckets();
+    const trendMap = new Map(
+      trendBuckets.map((b) => [b.date, { date: b.date, label: b.label, revenueCents: 0, orders: 0 }]),
+    );
+    for (const order of allShopOrders) {
+      const key = toLocalDateKey(order.createdAt);
+      const bucket = trendMap.get(key);
+      if (bucket && order.status !== 'cancelled') {
+        bucket.orders += 1;
+        const payout = Number(order.escrowTransaction?.netSellerPayout ?? order.totalAmount ?? 0);
+        bucket.revenueCents += Math.round(payout * 100);
+      }
+    }
+    const revenueTrend = trendBuckets.map((b) => {
+      const row = trendMap.get(b.date);
+      return {
+        date: b.date,
+        label: b.label,
+        revenue: (row?.revenueCents ?? 0) / 100,
+        orders: row?.orders ?? 0,
+      };
+    });
+
     return {
       shop: {
         id: shop.id,
@@ -639,6 +698,7 @@ export class RbacService {
         createdAt: shop.createdAt,
       },
       categories,
+      revenueTrend,
       stats: {
         totalRevenue: totalRevenueCents / 100,
         escrowHeldAmount: escrowHeldCents / 100,
@@ -666,6 +726,357 @@ export class RbacService {
       products: products.slice(0, 100),
       lowStockVariants: lowStockVariants.slice(0, 10),
       recentPosts,
+      recentChats,
+    };
+  }
+
+  async getCreatorDashboard(userId: string) {
+    const [user, postsRaw, affiliateProductsRaw, conversationsRaw] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          avatarUrl: true,
+          bio: true,
+          isVerified: true,
+          creatorProfile: {
+            select: {
+              id: true,
+              contentNiche: true,
+              socialLinks: true,
+              portfolioUrl: true,
+              status: true,
+            },
+          },
+          _count: {
+            select: {
+              followers: true,
+              following: true,
+            },
+          },
+        },
+      }),
+      this.prisma.post.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+        include: {
+          productTags: {
+            where: { isActive: true },
+            include: {
+              product: {
+                select: {
+                  id: true,
+                  title: true,
+                  basePrice: true,
+                  status: true,
+                  images: {
+                    take: 1,
+                    orderBy: { sortOrder: 'asc' },
+                    select: { imageUrl: true },
+                  },
+                  shop: {
+                    select: { shopName: true, slug: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.product.findMany({
+        where: { status: 'active' },
+        orderBy: { createdAt: 'desc' },
+        take: 24,
+        include: {
+          category: { select: { name: true } },
+          images: {
+            take: 1,
+            orderBy: { sortOrder: 'asc' },
+            select: { imageUrl: true },
+          },
+          shop: {
+            select: { id: true, ownerId: true, shopName: true, slug: true },
+          },
+          variants: {
+            where: { isActive: true },
+            select: { inventoryQuantity: true },
+          },
+        },
+      }),
+      this.prisma.conversation.findMany({
+        where: {
+          OR: [{ participantOne: userId }, { participantTwo: userId }],
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 6,
+        include: {
+          userOne: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true },
+          },
+          userTwo: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true },
+          },
+          product: { select: { id: true, title: true } },
+          messages: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              body: true,
+              isOffer: true,
+              offerAmount: true,
+              createdAt: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    if (!user) {
+      throw new NotFoundException('User tidak ditemukan');
+    }
+
+    const postIds = postsRaw.map((p) => p.id);
+    const [attributionEvents, attributedCartItems] =
+      postIds.length > 0
+        ? await Promise.all([
+            this.prisma.feedAttributionEvent.findMany({
+              where: { postId: { in: postIds } },
+              select: {
+                postId: true,
+                productId: true,
+                eventType: true,
+                createdAt: true,
+              },
+            }),
+            this.prisma.cartItem.findMany({
+              where: { sourcePostId: { in: postIds } },
+              select: {
+                productId: true,
+                quantity: true,
+                product: { select: { basePrice: true } },
+              },
+            }),
+          ])
+        : [[], []];
+
+    const clicksByPost = new Map<string, number>();
+    const cartsByPost = new Map<string, number>();
+    const clicksByProduct = new Map<string, number>();
+    const cartsByProduct = new Map<string, number>();
+
+    const buckets = buildLast7DayBuckets();
+    const dailyMap = new Map(
+      buckets.map((b) => [b.date, { date: b.date, label: b.label, clicks: 0, cartAdds: 0, posts: 0 }]),
+    );
+
+    let totalClicks = 0;
+    let totalQuickCartAdds = 0;
+
+    for (const ev of attributionEvents) {
+      const dateKey = toLocalDateKey(ev.createdAt);
+      const bucket = dailyMap.get(dateKey);
+      if (ev.eventType === 'TAG_CLICK') {
+        totalClicks += 1;
+        clicksByPost.set(ev.postId, (clicksByPost.get(ev.postId) ?? 0) + 1);
+        clicksByProduct.set(ev.productId, (clicksByProduct.get(ev.productId) ?? 0) + 1);
+        if (bucket) bucket.clicks += 1;
+      } else if (ev.eventType === 'QUICK_CART_ADD') {
+        totalQuickCartAdds += 1;
+        cartsByPost.set(ev.postId, (cartsByPost.get(ev.postId) ?? 0) + 1);
+        cartsByProduct.set(ev.productId, (cartsByProduct.get(ev.productId) ?? 0) + 1);
+        if (bucket) bucket.cartAdds += 1;
+      }
+    }
+
+    let totalLikes = 0;
+    let totalComments = 0;
+    let totalShares = 0;
+    let shoppablePosts = 0;
+    const uniqueProductMap = new Map<
+      string,
+      {
+        productId: string;
+        title: string;
+        shopName: string;
+        basePrice: number;
+        thumbnail: string | null;
+        postsCount: number;
+      }
+    >();
+
+    for (const post of postsRaw) {
+      totalLikes += post.likesCount ?? 0;
+      totalComments += post.commentsCount ?? 0;
+      totalShares += post.sharesCount ?? 0;
+      if (post.productTags.length > 0) shoppablePosts += 1;
+      const postDateKey = toLocalDateKey(post.createdAt);
+      const dayBucket = dailyMap.get(postDateKey);
+      if (dayBucket) dayBucket.posts += 1;
+
+      for (const tag of post.productTags) {
+        const existing = uniqueProductMap.get(tag.productId);
+        if (existing) {
+          existing.postsCount += 1;
+        } else {
+          uniqueProductMap.set(tag.productId, {
+            productId: tag.productId,
+            title: tag.product.title,
+            shopName: tag.product.shop?.shopName ?? 'SocMark Shop',
+            basePrice: Number(tag.product.basePrice ?? 0),
+            thumbnail: tag.product.images[0]?.imageUrl ?? null,
+            postsCount: 1,
+          });
+        }
+      }
+    }
+
+    let attributedGmvCents = 0;
+    const priceByProduct = new Map<string, number>();
+    for (const [productId, info] of uniqueProductMap.entries()) {
+      priceByProduct.set(productId, info.basePrice);
+    }
+
+    for (const item of attributedCartItems) {
+      const unit = Number(item.product?.basePrice ?? priceByProduct.get(item.productId) ?? 0);
+      attributedGmvCents += Math.round(unit * item.quantity * 100);
+    }
+    if (attributedGmvCents === 0 && totalQuickCartAdds > 0) {
+      for (const [productId, addCount] of cartsByProduct.entries()) {
+        const unit = priceByProduct.get(productId) ?? 0;
+        attributedGmvCents += Math.round(unit * addCount * 100);
+      }
+    }
+
+    const attributedGmv = attributedGmvCents / 100;
+    const estimatedCommission =
+      Math.round(attributedGmv * CREATOR_COMMISSION_RATE * 100) / 100;
+    const clickToCartRate =
+      totalClicks > 0 ? Math.round((totalQuickCartAdds / totalClicks) * 1000) / 10 : 0;
+
+    const topTaggedProducts = Array.from(uniqueProductMap.values())
+      .map((item) => {
+        const clicks = clicksByProduct.get(item.productId) ?? 0;
+        const cartAdds = cartsByProduct.get(item.productId) ?? 0;
+        const conversionRate = clicks > 0 ? Math.round((cartAdds / clicks) * 1000) / 10 : 0;
+        const commissionPerUnit =
+          Math.round(item.basePrice * CREATOR_COMMISSION_RATE * 100) / 100;
+        const estCommission = Math.round(commissionPerUnit * cartAdds * 100) / 100;
+        return {
+          ...item,
+          clicks,
+          cartAdds,
+          conversionRate,
+          commissionPerUnit,
+          estimatedCommission: estCommission,
+        };
+      })
+      .sort((a, b) => b.cartAdds - a.cartAdds || b.clicks - a.clicks)
+      .slice(0, 12);
+
+    const recentPosts = postsRaw.map((post) => ({
+      id: post.id,
+      caption: post.caption ?? '',
+      mediaType: post.mediaType,
+      thumbnailUrl: post.thumbnailUrl,
+      likesCount: post.likesCount ?? 0,
+      commentsCount: post.commentsCount ?? 0,
+      sharesCount: post.sharesCount ?? 0,
+      taggedProductsCount: post.productTags.length,
+      tagClicks: clicksByPost.get(post.id) ?? 0,
+      quickCartAdds: cartsByPost.get(post.id) ?? 0,
+      createdAt: post.createdAt,
+    }));
+
+    const affiliateCatalog = affiliateProductsRaw.map((product) => {
+      const basePrice = Number(product.basePrice ?? 0);
+      const totalStock =
+        product.variants.length > 0
+          ? product.variants.reduce((acc, v) => acc + v.inventoryQuantity, 0)
+          : null;
+      return {
+        id: product.id,
+        title: product.title,
+        shopName: product.shop?.shopName ?? 'SocMark Shop',
+        categoryName: product.category?.name ?? 'Umum',
+        basePrice,
+        commissionRate: CREATOR_COMMISSION_RATE,
+        estimatedCommission: Math.round(basePrice * CREATOR_COMMISSION_RATE * 100) / 100,
+        thumbnail: product.images[0]?.imageUrl ?? null,
+        totalStock,
+        alreadyPromoted: uniqueProductMap.has(product.id),
+      };
+    });
+
+    const recentChats = conversationsRaw.map((conv) => {
+      const partner = conv.participantOne === userId ? conv.userTwo : conv.userOne;
+      const lastMsg = conv.messages[0] ?? null;
+      return {
+        id: conv.id,
+        partnerId: partner.id,
+        partnerName: partner.displayName || partner.username,
+        partnerUsername: partner.username,
+        partnerAvatarUrl: partner.avatarUrl,
+        productTitle: conv.product?.title ?? null,
+        lastMessage: lastMsg?.body ?? null,
+        updatedAt: lastMsg?.createdAt ?? conv.updatedAt,
+      };
+    });
+
+    const dailyActivity = buckets.map((b) => {
+      const row = dailyMap.get(b.date);
+      return {
+        date: b.date,
+        label: b.label,
+        clicks: row?.clicks ?? 0,
+        cartAdds: row?.cartAdds ?? 0,
+        posts: row?.posts ?? 0,
+      };
+    });
+
+    const attributedCartItemsCount = attributedCartItems.reduce(
+      (sum, i) => sum + i.quantity,
+      0,
+    );
+
+    return {
+      profile: {
+        userId: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        avatarUrl: user.avatarUrl,
+        bio: user.bio,
+        isVerified: user.isVerified,
+        followersCount: user._count.followers,
+        followingCount: user._count.following,
+        contentNiche: user.creatorProfile?.contentNiche ?? [],
+        socialLinks: (user.creatorProfile?.socialLinks as Record<string, string> | null) ?? {},
+        portfolioUrl: user.creatorProfile?.portfolioUrl ?? null,
+        status: user.creatorProfile?.status ?? 'APPROVED',
+      },
+      stats: {
+        commissionRate: CREATOR_COMMISSION_RATE,
+        estimatedCommission,
+        attributedGmv,
+        attributedCartItems:
+          attributedCartItemsCount > 0 ? attributedCartItemsCount : totalQuickCartAdds,
+        tagClicks: totalClicks,
+        quickCartAdds: totalQuickCartAdds,
+        clickToCartRate,
+        totalPosts: postsRaw.length,
+        shoppablePosts,
+        activeTaggedProducts: uniqueProductMap.size,
+        totalLikes,
+        totalComments,
+        totalShares,
+        followersCount: user._count.followers,
+      },
+      dailyActivity,
+      topTaggedProducts,
+      recentPosts,
+      affiliateCatalog,
       recentChats,
     };
   }

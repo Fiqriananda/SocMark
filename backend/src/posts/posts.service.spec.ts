@@ -87,19 +87,64 @@ describe('PostsService', () => {
       expect(prisma.post.create).not.toHaveBeenCalled();
     });
 
-    it('should forbid CONTENT_CREATOR from tagging products in a post', async () => {
-      await expect(
-        service.create(
-          'user-1',
-          {
-            mediaUrl: 'https://img.jpg',
-            thumbnailUrl: 'https://img.jpg',
-            productTags: [{ productId: 'prod-1', coordinateX: 50, coordinateY: 50 }],
+    it('should allow CONTENT_CREATOR to tag active affiliate products in a post', async () => {
+      prisma.product.findUnique.mockResolvedValue({
+        id: 'prod-1',
+        title: 'Affiliate Jacket',
+        status: 'active',
+        variants: [],
+      });
+      prisma.post.create.mockResolvedValue({
+        id: 'post-creator-1',
+        caption: 'OOTD review',
+        mediaType: 'IMAGE',
+        mediaUrl: 'https://img.jpg',
+        thumbnailUrl: 'https://img.jpg',
+        playbackMetadata: { duration: 0 },
+        status: 'READY',
+        user: {
+          id: 'creator-1',
+          username: 'creator_one',
+          displayName: 'Creator One',
+          avatarUrl: null,
+          userRoles: [{ roleId: 'CONTENT_CREATOR' }],
+        },
+      });
+      prisma.postProductTag.createMany.mockResolvedValue({ count: 1 });
+      prisma.postProductTag.findMany.mockResolvedValue([
+        {
+          id: 'tag-1',
+          productId: 'prod-1',
+          variantId: null,
+          coordinateX: 50,
+          coordinateY: 50,
+          timeStartSec: 0,
+          timeEndSec: null,
+          product: {
+            id: 'prod-1',
+            title: 'Affiliate Jacket',
+            basePrice: 80,
+            images: [{ imageUrl: 'https://img.jpg' }],
+            shop: { shopName: 'Sunday Supply' },
           },
-          'CONTENT_CREATOR',
-        ),
-      ).rejects.toThrow(ForbiddenException);
-      expect(prisma.post.create).not.toHaveBeenCalled();
+        },
+      ]);
+
+      const result = await service.create(
+        'creator-1',
+        {
+          caption: 'OOTD review',
+          mediaType: 'IMAGE',
+          mediaUrl: 'https://img.jpg',
+          thumbnailUrl: 'https://img.jpg',
+          productTags: [{ productId: 'prod-1', coordinateX: 50, coordinateY: 50 }],
+        },
+        'CONTENT_CREATOR',
+      );
+
+      expect(result.id).toBe('post-creator-1');
+      expect(result.productTags).toHaveLength(1);
+      expect(prisma.postProductTag.createMany).toHaveBeenCalled();
     });
 
     it('should allow REGULAR_USER to publish a media-only post without product tags', async () => {

@@ -18,6 +18,8 @@ export const SHELL_HIDDEN_ROUTES = [
   "/forgot-password",
   "/reset-password",
   "/admin",
+  "/merchant",
+  "/creator",
 ];
 
 export function isShellHidden(pathname: string): boolean {

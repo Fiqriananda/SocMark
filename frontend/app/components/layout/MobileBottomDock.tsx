@@ -100,6 +100,11 @@ export default function MobileBottomDock() {
                 <Link href="/discover" className="gn-menu-item" onClick={closeSheet}>
                   Explore
                 </Link>
+                {user.roles.includes("creator") && (
+                  <Link href="/creator" className="gn-menu-item" onClick={closeSheet}>
+                    Creator Studio
+                  </Link>
+                )}
                 {user.roles.includes("merchant") && (
                   <Link href="/merchant" className="gn-menu-item" onClick={closeSheet}>
                     Merchant Panel

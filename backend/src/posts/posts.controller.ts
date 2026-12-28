@@ -51,9 +51,9 @@ export class PostsController {
     example: 'REGULAR_USER',
   })
   @ApiOperation({
-    summary: 'Publish a new feed post (merchant may attach product pins)',
+    summary: 'Publish a new feed post (creator affiliate or merchant may attach product pins)',
     description:
-      'Creates a new feed post. Authenticated users can publish media posts; only MERCHANT active role may attach productTags.',
+      'Creates a new feed post. Authenticated users can publish media posts; CONTENT_CREATOR and MERCHANT active roles may attach productTags.',
   })
   @ApiResponse({
     status: 201,
@@ -65,7 +65,7 @@ export class PostsController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden: Only MERCHANT may tag products or insufficient role permissions.',
+    description: 'Forbidden: Only CONTENT_CREATOR or MERCHANT may tag products or insufficient role permissions.',
   })
   create(
     @CurrentUser() user: AuthenticatedUser,

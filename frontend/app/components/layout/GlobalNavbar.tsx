@@ -85,6 +85,16 @@ function UserMenu() {
           <Link href="/chat" role="menuitem" className="gn-menu-item" onClick={close}>
             Pesan &amp; Nego
           </Link>
+          {user.roles.includes("creator") && (
+            <Link href="/creator" role="menuitem" className="gn-menu-item" onClick={close}>
+              Creator Studio
+            </Link>
+          )}
+          {user.roles.includes("merchant") && (
+            <Link href="/merchant" role="menuitem" className="gn-menu-item" onClick={close}>
+              Merchant Panel
+            </Link>
+          )}
           {isAdmin && (
             <Link href="/admin" role="menuitem" className="gn-menu-item" onClick={close}>
               Admin Panel

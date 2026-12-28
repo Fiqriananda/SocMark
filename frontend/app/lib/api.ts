@@ -1091,9 +1091,17 @@ export interface MerchantDashboardChatDto {
   updatedAt: string;
 }
 
+export interface MerchantRevenueTrendPoint {
+  date: string;
+  label: string;
+  revenue: number;
+  orders: number;
+}
+
 export interface MerchantDashboardDto {
   shop: MerchantDashboardShopDto | null;
   categories: MerchantDashboardCategoryDto[];
+  revenueTrend: MerchantRevenueTrendPoint[];
   stats: MerchantDashboardStatsDto;
   recentOrders: MerchantDashboardOrderDto[];
   products: MerchantDashboardProductDto[];
@@ -1226,5 +1234,115 @@ export async function updateMerchantShop(
       body: JSON.stringify(payload),
     },
     'Gagal menyimpan pengaturan toko.',
+  );
+}
+
+export interface CreatorDashboardProfileDto {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  bio: string | null;
+  isVerified: boolean;
+  followersCount: number;
+  followingCount: number;
+  contentNiche: string[];
+  socialLinks: Record<string, string>;
+  portfolioUrl: string | null;
+  status: string;
+}
+
+export interface CreatorDashboardStatsDto {
+  commissionRate: number;
+  estimatedCommission: number;
+  attributedGmv: number;
+  attributedCartItems: number;
+  tagClicks: number;
+  quickCartAdds: number;
+  clickToCartRate: number;
+  totalPosts: number;
+  shoppablePosts: number;
+  activeTaggedProducts: number;
+  totalLikes: number;
+  totalComments: number;
+  totalShares: number;
+  followersCount: number;
+}
+
+export interface CreatorDailyActivityPoint {
+  date: string;
+  label: string;
+  clicks: number;
+  cartAdds: number;
+  posts: number;
+}
+
+export interface CreatorTopProductDto {
+  productId: string;
+  title: string;
+  shopName: string;
+  basePrice: number;
+  thumbnail: string | null;
+  postsCount: number;
+  clicks: number;
+  cartAdds: number;
+  conversionRate: number;
+  commissionPerUnit: number;
+  estimatedCommission: number;
+}
+
+export interface CreatorDashboardPostDto {
+  id: string;
+  caption: string;
+  mediaType: string;
+  thumbnailUrl: string;
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  taggedProductsCount: number;
+  tagClicks: number;
+  quickCartAdds: number;
+  createdAt: string;
+}
+
+export interface CreatorAffiliateProductDto {
+  id: string;
+  title: string;
+  shopName: string;
+  categoryName: string;
+  basePrice: number;
+  commissionRate: number;
+  estimatedCommission: number;
+  thumbnail: string | null;
+  totalStock: number | null;
+  alreadyPromoted: boolean;
+}
+
+export interface CreatorDashboardChatDto {
+  id: string;
+  partnerId: string;
+  partnerName: string;
+  partnerUsername: string;
+  partnerAvatarUrl: string | null;
+  productTitle: string | null;
+  lastMessage: string | null;
+  updatedAt: string;
+}
+
+export interface CreatorDashboardDto {
+  profile: CreatorDashboardProfileDto;
+  stats: CreatorDashboardStatsDto;
+  dailyActivity: CreatorDailyActivityPoint[];
+  topTaggedProducts: CreatorTopProductDto[];
+  recentPosts: CreatorDashboardPostDto[];
+  affiliateCatalog: CreatorAffiliateProductDto[];
+  recentChats: CreatorDashboardChatDto[];
+}
+
+export async function fetchCreatorDashboard(): Promise<CreatorDashboardDto> {
+  return requestApiJson<CreatorDashboardDto>(
+    '/api/v1/creator/dashboard',
+    { cache: 'no-store' },
+    'Gagal memuat dashboard Creator Studio.',
   );
 }

@@ -529,6 +529,14 @@ function ProfilePageInner() {
                       </svg>
                       <span>Edit Profil &amp; Pengaturan</span>
                     </button>
+                    {availableRoles.includes("creator") && (
+                      <Link
+                        href="/creator"
+                        className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 transition hover:border-[#ea580c] hover:text-[#ea580c]"
+                      >
+                        Creator Studio
+                      </Link>
+                    )}
                     {availableRoles.includes("merchant") && (
                       <Link
                         href="/merchant"
@@ -1026,8 +1034,15 @@ function ProfilePageInner() {
                   )}
                 </div>
 
-                {(availableRoles.includes("merchant") || isAdmin) && (
+                {(availableRoles.includes("creator") ||
+                  availableRoles.includes("merchant") ||
+                  isAdmin) && (
                   <div className="ps-actions" style={{ justifyContent: "flex-start" }}>
+                    {availableRoles.includes("creator") && (
+                      <Link href="/creator" className="ps-btn-outline">
+                        Buka Creator Studio
+                      </Link>
+                    )}
                     {availableRoles.includes("merchant") && (
                       <Link href="/merchant" className="ps-btn-outline">
                         Buka Merchant Panel

@@ -22,9 +22,10 @@ export class PostsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(userId: string, dto: CreatePostDto, activeRole = 'REGULAR_USER') {
-    if (dto.productTags && dto.productTags.length > 0 && activeRole !== 'MERCHANT') {
+    const canTagProducts = activeRole === 'MERCHANT' || activeRole === 'CONTENT_CREATOR';
+    if (dto.productTags && dto.productTags.length > 0 && !canTagProducts) {
       throw new ForbiddenException(
-        'Hanya akun Merchant yang dapat menautkan produk pada postingan',
+        'Hanya akun Creator Affiliate atau Merchant yang dapat menautkan produk pada postingan',
       );
     }
 
