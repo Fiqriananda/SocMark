@@ -531,7 +531,12 @@ function OrderCard({
           <span className="order-package-icon">
             <Icon name="package" />
           </span>
-          <span className="order-id">Order #{order.orderNumber}</span>
+          <Link
+            className="order-id order-id-link"
+            href={`/orders/${encodeURIComponent(order.id)}`}
+          >
+            Order #{order.orderNumber}
+          </Link>
           <span className="order-date">{order.date}</span>
         </div>
         <span
@@ -631,6 +636,13 @@ function OrderCard({
           <strong>{formatPrice(order.total)}</strong>
         </div>
         <div className="order-action-buttons">
+          <Link
+            className="btn-secondary"
+            href={`/orders/${encodeURIComponent(order.id)}`}
+          >
+            <Icon name="package" />
+            <span>View Details</span>
+          </Link>
           <Link
             className="btn-secondary"
             href={

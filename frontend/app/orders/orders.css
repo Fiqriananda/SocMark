@@ -176,6 +176,17 @@
   white-space: nowrap;
 }
 
+.order-id-link {
+  color: #294986;
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+
+.order-id-link:hover {
+  color: #1c3568;
+  text-decoration: underline;
+}
+
 .order-date {
   color: #8390a2;
   white-space: nowrap;
