@@ -299,10 +299,10 @@ function DetailEscrowBanner({ order }: { order: ApiOrder }) {
         <Icon name="shield" />
         <div>
           <p className="banner-title">
-            Dana sebesar <strong>{formatPrice(order.totalAmount)}</strong> telah dikembalikan (Refunded).
+            Funds of <strong>{formatPrice(order.totalAmount)}</strong> have been refunded.
           </p>
           <p className="banner-note">
-            Pengembalian dana escrow untuk pesanan ini telah diproses.
+            The escrow refund for this order has been processed.
           </p>
         </div>
       </div>
@@ -314,9 +314,9 @@ function DetailEscrowBanner({ order }: { order: ApiOrder }) {
       <div className="escrow-order-banner cancelled-banner">
         <Icon name="close" />
         <div>
-          <p className="banner-title">Pesanan ini telah dibatalkan</p>
+          <p className="banner-title">This order has been cancelled</p>
           <p className="banner-note">
-            Tidak ada dana escrow yang ditahan untuk pesanan ini.
+            No escrow funds are being held for this order.
           </p>
         </div>
       </div>
@@ -328,9 +328,9 @@ function DetailEscrowBanner({ order }: { order: ApiOrder }) {
       <div className="escrow-order-banner dispute-banner">
         <Icon name="alert" />
         <div>
-          <p className="banner-title">Dispute sedang ditinjau — Escrow ditahan</p>
+          <p className="banner-title">Dispute in review — Escrow on hold</p>
           <p className="banner-note">
-            Dana sebesar {formatPrice(order.totalAmount)} tetap aman di escrow hingga tim SocMark menyelesaikan laporan Anda.
+            {formatPrice(order.totalAmount)} remains safely held in escrow while the SocMark team reviews your report.
           </p>
         </div>
       </div>
@@ -342,9 +342,9 @@ function DetailEscrowBanner({ order }: { order: ApiOrder }) {
       <div className="escrow-order-banner payment-pending-banner">
         <Icon name="clock" />
         <div>
-          <p className="banner-title">Menunggu pembayaran</p>
+          <p className="banner-title">Awaiting payment</p>
           <p className="banner-note">
-            Selesaikan pembayaran agar dana Anda terlindungi oleh Escrow SocMark.
+            Complete your payment so your funds are protected by SocMark Escrow.
           </p>
         </div>
       </div>
@@ -357,12 +357,12 @@ function DetailEscrowBanner({ order }: { order: ApiOrder }) {
         <Icon name="shield" />
         <div>
           <p className="banner-title">
-            Dana sebesar <strong>{formatPrice(order.totalAmount)}</strong> telah diteruskan ke penjual.
+            Funds of <strong>{formatPrice(order.totalAmount)}</strong> have been released to the seller.
           </p>
           <p className="banner-note">
             {order.escrowTransaction?.releasedAt
-              ? `Dilepas pada ${formatDateTime(order.escrowTransaction.releasedAt)}. Terima kasih telah berbelanja di SocMark.`
-              : "Transaksi selesai. Terima kasih telah berbelanja di SocMark."}
+              ? `Released on ${formatDateTime(order.escrowTransaction.releasedAt)}. Thank you for shopping on SocMark.`
+              : "Transaction complete. Thank you for shopping on SocMark."}
           </p>
         </div>
       </div>
@@ -374,24 +374,43 @@ function DetailEscrowBanner({ order }: { order: ApiOrder }) {
       <Icon name="shield" />
       <div>
         <p className="banner-title">
-          Dana sebesar <strong>{formatPrice(order.totalAmount)}</strong> berada di Escrow SocMark.
+          Funds of <strong>{formatPrice(order.totalAmount)}</strong> are held in SocMark Escrow.
         </p>
         <p className="banner-note">
           {order.escrowTransaction?.payoutReleaseDue
-            ? `Dana otomatis dilepas ke penjual pada ${formatDateTime(order.escrowTransaction.payoutReleaseDue)} jika tidak ada komplain.`
-            : "Dana otomatis dilepas ke penjual dalam 48 jam setelah barang terkirim jika tidak ada komplain."}
+            ? `Funds will automatically release to the seller on ${formatDateTime(order.escrowTransaction.payoutReleaseDue)} if no dispute is raised.`
+            : "Funds automatically release to the seller 48 hours after delivery if no dispute is raised."}
         </p>
       </div>
     </div>
   );
 }
 
+function safeDecodeParam(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function getReceiptTotalLabel(
+  status: ApiOrderStatus,
+  escrowStatus?: ApiPaymentStatus | null,
+): string {
+  if (status === "pending_payment") return "Total Due";
+  if (status === "cancelled") {
+    return escrowStatus === "refunded" ? "Total Refunded" : "Order Total";
+  }
+  return "Total Paid";
+}
+
 function OrderDetailContent() {
   const params = useParams<{ id: string }>();
   const rawId = Array.isArray(params?.id) ? params.id[0] : params?.id ?? "";
-  const orderId = decodeURIComponent(rawId);
+  const orderId = safeDecodeParam(rawId);
 
-  const { status: authStatus, activeRole } = useAuth();
+  const { status: authStatus, activeRole, user } = useAuth();
   const isMerchantView = activeRole === "merchant";
 
   const [order, setOrder] = useState<ApiOrder | null>(null);
@@ -423,6 +442,20 @@ function OrderDetailContent() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const anyModalOpen = showConfirmModal || showDisputeModal || showShipModal;
+
+  useEffect(() => {
+    if (!anyModalOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape" || submitting) return;
+      setShowConfirmModal(false);
+      setShowDisputeModal(false);
+      setShowShipModal(false);
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [anyModalOpen, submitting]);
+
   useEffect(() => {
     if (authStatus !== "authenticated" || !orderId) return;
     let cancelled = false;
@@ -441,7 +474,7 @@ function OrderDetailContent() {
         } else {
           setErrorState({
             status: 0,
-            message: err instanceof Error ? err.message : "Gagal memuat detail pesanan.",
+            message: err instanceof Error ? err.message : "Failed to load order details.",
           });
         }
       } finally {
@@ -466,13 +499,12 @@ function OrderDetailContent() {
       setShowConfirmModal(false);
       setToast({
         type: "success",
-        message: `Pembayaran untuk Order #${order.orderNumber} telah diteruskan ke penjual.`,
+        message: `Payment for Order #${order.orderNumber} has been released to the seller.`,
       });
     } catch (err) {
       setToast({
         type: "error",
-        message:
-          err instanceof Error ? err.message : "Gagal mengkonfirmasi pengiriman.",
+        message: err instanceof Error ? err.message : "Failed to confirm delivery.",
       });
     } finally {
       setSubmitting(false);
@@ -492,12 +524,12 @@ function OrderDetailContent() {
       setDisputeReason("");
       setToast({
         type: "success",
-        message: `Dispute untuk Order #${order.orderNumber} berhasil dikirim.`,
+        message: `Dispute for Order #${order.orderNumber} has been submitted.`,
       });
     } catch (err) {
       setToast({
         type: "error",
-        message: err instanceof Error ? err.message : "Gagal mengirim dispute.",
+        message: err instanceof Error ? err.message : "Failed to submit dispute.",
       });
     } finally {
       setSubmitting(false);
@@ -520,13 +552,13 @@ function OrderDetailContent() {
       setShowShipModal(false);
       setToast({
         type: "success",
-        message: `Resi pengiriman Order #${order.orderNumber} berhasil diperbarui.`,
+        message: `Shipment tracking for Order #${order.orderNumber} has been updated.`,
       });
     } catch (err) {
       setToast({
         type: "error",
         message:
-          err instanceof Error ? err.message : "Gagal memperbarui informasi pengiriman.",
+          err instanceof Error ? err.message : "Failed to update shipment tracking.",
       });
     } finally {
       setSubmitting(false);
@@ -539,30 +571,42 @@ function OrderDetailContent() {
       setCopiedTracking(true);
       window.setTimeout(() => setCopiedTracking(false), 2000);
     } catch {
-      setToast({ type: "error", message: "Gagal menyalin nomor resi." });
+      setToast({ type: "error", message: "Failed to copy tracking number." });
     }
   }
 
   const uiStatus = order ? mapOrderStatus(order.status) : null;
   const escrow = order?.escrowTransaction ?? null;
   const escrowStatus = order?.escrowStatus ?? escrow?.paymentStatus ?? null;
+  const isOrderBuyer = Boolean(user?.id && order?.buyerId === user.id);
+  const showBuyerActions = !isMerchantView && isOrderBuyer;
+  const showMerchantActions = isMerchantView && !isOrderBuyer;
   const isCompleted =
     order?.status === "completed" || escrowStatus === "released_to_seller";
   const canRaiseDispute =
     Boolean(order) &&
-    !isMerchantView &&
+    showBuyerActions &&
     (order!.status === "paid" ||
       order!.status === "processing" ||
       order!.status === "shipped" ||
       order!.status === "delivered");
   const canConfirmDelivery =
     Boolean(order) &&
-    !isMerchantView &&
+    showBuyerActions &&
     (order!.status === "shipped" || order!.status === "delivered");
   const canShipOrder =
     Boolean(order) &&
-    isMerchantView &&
+    showMerchantActions &&
     (order!.status === "paid" || order!.status === "processing");
+  const releasedAtLabel = escrow?.releasedAt
+    ? formatDateTime(escrow.releasedAt)
+    : escrowStatus === "refunded"
+      ? "Refunded"
+      : order?.status === "cancelled"
+        ? "Cancelled"
+        : isCompleted && order
+          ? formatDateTime(order.updatedAt)
+          : "Not yet released";
 
   const parsedAddress = parseShippingAddress(order?.shippingAddress);
   const trackingEvents = order?.tracking?.events ?? [];
@@ -583,7 +627,7 @@ function OrderDetailContent() {
                 <Icon name="clock" />
               </span>
               <h3>Loading order receipt...</h3>
-              <p>Sedang mengambil detail pesanan dan status escrow dari server.</p>
+              <p>Fetching order details and escrow status from the server.</p>
             </div>
           ) : authStatus === "guest" || errorState?.status === 401 ? (
             <div className="orders-empty-state">
@@ -592,11 +636,18 @@ function OrderDetailContent() {
               </span>
               <h3>Sign in required (401)</h3>
               <p>
-                Anda perlu masuk ke akun SocMark untuk melihat detail pesanan dan tanda
-                terima escrow ini.
+                Please sign in to your SocMark account to view this order detail and
+                escrow receipt.
               </p>
               <div className="detail-state-actions">
-                <Link className="btn-primary" href="/login">
+                <Link
+                  className="btn-primary"
+                  href={
+                    orderId
+                      ? `/login?next=${encodeURIComponent(`/orders/${orderId}`)}`
+                      : "/login"
+                  }
+                >
                   Sign in
                 </Link>
                 <Link className="btn-secondary" href="/orders">
@@ -611,8 +662,8 @@ function OrderDetailContent() {
               </span>
               <h3>Access denied (403)</h3>
               <p>
-                Anda tidak memiliki izin untuk melihat pesanan ini. Pastikan Anda login
-                dengan akun pembeli atau pemilik toko terkait.
+                You do not have permission to view this order. Make sure you are signed
+                in with the buyer or shop owner account.
               </p>
               <div className="detail-state-actions">
                 <Link className="btn-primary" href="/orders">
@@ -628,8 +679,8 @@ function OrderDetailContent() {
               <h3>{errorState?.status === 404 ? "Order not found (404)" : "Unable to load order"}</h3>
               <p>
                 {errorState?.status === 404
-                  ? "Pesanan yang Anda cari tidak ditemukan atau nomor pesanan tidak valid."
-                  : errorState?.message || "Terjadi kesalahan saat memuat detail pesanan."}
+                  ? "The order you are looking for could not be found or the order number is invalid."
+                  : errorState?.message || "Something went wrong while loading the order details."}
               </p>
               <div className="detail-state-actions">
                 {errorState?.status !== 404 && (
@@ -716,7 +767,14 @@ function OrderDetailContent() {
                         <li className="order-item" key={item.id}>
                           <OrderItemThumb imageUrl={item.imageUrl} title={item.itemTitle} />
                           <div className="order-item-info">
-                            <h2>{item.itemTitle}</h2>
+                            <h2>
+                              <Link
+                                className="detail-item-link"
+                                href={`/products/${encodeURIComponent(item.productId)}`}
+                              >
+                                {item.itemTitle}
+                              </Link>
+                            </h2>
                             <p className="variant">{item.variantTitle ?? "Standard"}</p>
                             <p className="qty-price">
                               {item.quantity} × {formatPrice(item.unitPrice)}
@@ -747,7 +805,7 @@ function OrderDetailContent() {
                         </div>
                       )}
                       <div className="receipt-row receipt-total">
-                        <span>Total Paid</span>
+                        <span>{getReceiptTotalLabel(order.status, escrowStatus)}</span>
                         <strong>{formatPrice(order.totalAmount)}</strong>
                       </div>
                     </div>
@@ -806,7 +864,7 @@ function OrderDetailContent() {
                       </ol>
                     ) : (
                       <p style={{ margin: 0, fontSize: 12, color: "#64748b" }}>
-                        Tracking timeline akan tersedia setelah pembayaran dikonfirmasi.
+                        Tracking timeline will be available once payment is confirmed.
                       </p>
                     )}
                   </section>
@@ -852,13 +910,7 @@ function OrderDetailContent() {
                       </div>
                       <div className="detail-kv-item">
                         <span>Released At</span>
-                        <strong>
-                          {escrow?.releasedAt
-                            ? formatDateTime(escrow.releasedAt)
-                            : isCompleted
-                              ? formatDateTime(order.updatedAt)
-                              : "Not yet released"}
-                        </strong>
+                        <strong>{releasedAtLabel}</strong>
                       </div>
                     </div>
                   </section>
@@ -898,17 +950,22 @@ function OrderDetailContent() {
                     </h2>
 
                     <div className="detail-actions-bar">
-                      <Link
-                        className="btn-secondary"
-                        href={
-                          isMerchantView && order.buyerId
-                            ? `/chat?recipientId=${encodeURIComponent(order.buyerId)}`
-                            : "/chat"
-                        }
-                      >
-                        <Icon name="chat" />
-                        <span>{isMerchantView ? "Contact Buyer" : "Contact Seller"}</span>
-                      </Link>
+                      {showMerchantActions && order.buyerId && (
+                        <Link
+                          className="btn-secondary"
+                          href={`/chat?recipientId=${encodeURIComponent(order.buyerId)}`}
+                        >
+                          <Icon name="chat" />
+                          <span>Contact Buyer</span>
+                        </Link>
+                      )}
+
+                      {showBuyerActions && (
+                        <Link className="btn-secondary" href="/chat">
+                          <Icon name="chat" />
+                          <span>Contact Seller</span>
+                        </Link>
+                      )}
 
                       {canShipOrder && (
                         <button
@@ -950,7 +1007,7 @@ function OrderDetailContent() {
                         </button>
                       )}
 
-                      {!isMerchantView && order.status === "pending_payment" && (
+                      {showBuyerActions && order.status === "pending_payment" && (
                         <Link className="btn-primary" href="/checkout">
                           <span>Complete Payment</span>
                         </Link>
@@ -959,6 +1016,14 @@ function OrderDetailContent() {
                       {isCompleted && (
                         <span className="completed-note">
                           <Icon name="check" /> Payment released
+                        </span>
+                      )}
+
+                      {!showBuyerActions && !showMerchantActions && !isCompleted && (
+                        <span style={{ fontSize: 12, color: "#64748b" }}>
+                          {isOrderBuyer
+                            ? "Switch to Buyer mode to perform actions on this order."
+                            : "Switch to Merchant mode to manage shipment for this order."}
                         </span>
                       )}
                     </div>
@@ -999,8 +1064,8 @@ function OrderDetailContent() {
             </span>
             <h2 id="detail-confirm-title">Confirm you received this order?</h2>
             <p>
-              Setelah dikonfirmasi, <strong>{formatPrice(order.totalAmount)}</strong> akan
-              langsung diteruskan ke rekening penjual. Aksi ini tidak dapat dibatalkan.
+              Once confirmed, <strong>{formatPrice(order.totalAmount)}</strong> will be
+              released immediately to the seller. This action cannot be undone.
             </p>
             <div className="modal-order-ref">Order #{order.orderNumber}</div>
             <div className="modal-actions">
@@ -1055,8 +1120,8 @@ function OrderDetailContent() {
             </span>
             <h2 id="detail-dispute-title">Report an issue</h2>
             <p>
-              Jelaskan masalah pada pesanan #{order.orderNumber}. Dana escrow akan tetap
-              aman saat tim kami meninjau laporan.
+              Describe the issue with order #{order.orderNumber}. Escrow funds will
+              remain safely on hold while our team reviews your report.
             </p>
             <form onSubmit={(event) => void handleSubmitDispute(event)}>
               <label htmlFor="detail-dispute-reason">What happened?</label>
@@ -1064,7 +1129,7 @@ function OrderDetailContent() {
                 id="detail-dispute-reason"
                 value={disputeReason}
                 onChange={(event) => setDisputeReason(event.target.value)}
-                placeholder="Contoh: barang yang diterima rusak atau tidak sesuai deskripsi..."
+                placeholder="Example: The item arrived damaged or does not match the description..."
                 minLength={DISPUTE_MIN_LENGTH}
                 maxLength={DISPUTE_MAX_LENGTH}
                 required
@@ -1124,7 +1189,7 @@ function OrderDetailContent() {
             </span>
             <h2 id="detail-ship-title">Update shipment tracking</h2>
             <p>
-              Masukkan nama kurir dan nomor resi untuk pesanan #{order.orderNumber}.
+              Enter the courier name and tracking number for order #{order.orderNumber}.
             </p>
             <form onSubmit={(event) => void handleSubmitShipment(event)}>
               <label htmlFor="detail-shipping-carrier">Shipping carrier</label>
@@ -1133,7 +1198,7 @@ function OrderDetailContent() {
                 type="text"
                 value={shippingCarrier}
                 onChange={(event) => setShippingCarrier(event.target.value)}
-                placeholder="Contoh: J&T Express"
+                placeholder="e.g. J&T Express"
                 maxLength={64}
                 required
               />
@@ -1143,7 +1208,7 @@ function OrderDetailContent() {
                 type="text"
                 value={trackingNumber}
                 onChange={(event) => setTrackingNumber(event.target.value)}
-                placeholder="Contoh: JT889210293"
+                placeholder="e.g. JT889210293"
                 maxLength={128}
                 required
               />
@@ -1198,7 +1263,7 @@ function OrderDetailFallback() {
             <Icon name="clock" />
           </span>
           <h3>Loading order receipt...</h3>
-          <p>Sedang menyiapkan halaman detail pesanan.</p>
+          <p>Preparing order detail page.</p>
         </div>
       </div>
     </main>
