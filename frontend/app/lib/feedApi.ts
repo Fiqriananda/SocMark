@@ -40,20 +40,31 @@ export interface FeedPost {
   taggedProducts: TaggedProduct[];
 }
 
+export type PostMediaType = "IMAGE" | "VIDEO" | "CAROUSEL_IMAGE";
+
 export interface CreatePostProductTagInput {
   productId: string;
   variantId?: string;
   coordinateX: number;
   coordinateY: number;
+  timeStartSec?: number;
+  timeEndSec?: number;
 }
 
 export interface CreatePostPayload {
   caption?: string;
-  mediaType?: "IMAGE" | "VIDEO" | "CAROUSEL_IMAGE" | "TEXT";
+  mediaType?: PostMediaType;
   mediaUrl: string;
   thumbnailUrl: string;
   duration?: number;
   productTags?: CreatePostProductTagInput[];
+}
+
+export interface CatalogProductVariantSummary {
+  id: string;
+  name: string;
+  stock: number;
+  priceAdjustment: number;
 }
 
 export interface CatalogProductSummary {
@@ -62,6 +73,7 @@ export interface CatalogProductSummary {
   basePrice: number;
   storeName: string;
   thumbnail: string;
+  variants?: CatalogProductVariantSummary[];
 }
 
 export interface FeedPage {
@@ -227,18 +239,51 @@ export function createPost(payload: CreatePostPayload): Promise<{ id: string }> 
   });
 }
 
+interface RawCatalogVariant {
+  id: string;
+  variantName?: string;
+  name?: string;
+  inventoryQuantity?: number;
+  priceAdjustment?: number | string | null;
+  isActive?: boolean | null;
+}
+
 interface RawCatalogProduct {
   id: string;
   title?: string;
   name?: string;
   basePrice: number | string;
+  thumbnail?: string | null;
   images?: { imageUrl?: string }[];
+  variants?: RawCatalogVariant[];
   shop?: { shopName?: string; name?: string } | null;
+}
+
+function mapCatalogProduct(item: RawCatalogProduct): CatalogProductSummary {
+  const variants = Array.isArray(item.variants)
+    ? item.variants
+        .filter((variant) => variant.isActive !== false)
+        .map((variant) => ({
+          id: variant.id,
+          name: variant.variantName || variant.name || "Varian",
+          stock: typeof variant.inventoryQuantity === "number" ? variant.inventoryQuantity : 0,
+          priceAdjustment: Number(variant.priceAdjustment ?? 0) || 0,
+        }))
+    : undefined;
+
+  return {
+    id: item.id,
+    title: item.title || item.name || "Produk SocMark",
+    basePrice: Number(item.basePrice) || 0,
+    storeName: item.shop?.shopName || item.shop?.name || "SocMark Store",
+    thumbnail: item.images?.[0]?.imageUrl || item.thumbnail || FALLBACK_IMAGE,
+    ...(variants && variants.length > 0 ? { variants } : {}),
+  };
 }
 
 export async function searchCatalogProducts(
   search = "",
-  limit = 8,
+  limit = 12,
 ): Promise<CatalogProductSummary[]> {
   const params = new URLSearchParams({
     page: "1",
@@ -250,13 +295,19 @@ export async function searchCatalogProducts(
     `/api/v1/products?${params.toString()}`,
   );
   const items = Array.isArray(payload?.data) ? payload.data : [];
-  return items.map((item) => ({
-    id: item.id,
-    title: item.title || item.name || "Produk SocMark",
-    basePrice: Number(item.basePrice) || 0,
-    storeName: item.shop?.shopName || item.shop?.name || "SocMark Store",
-    thumbnail: item.images?.[0]?.imageUrl || FALLBACK_IMAGE,
-  }));
+  return items.map(mapCatalogProduct);
+}
+
+export async function fetchCatalogProductById(
+  productId: string,
+): Promise<CatalogProductSummary | null> {
+  const trimmed = productId.trim();
+  if (!trimmed) return null;
+  const payload = await requestJson<RawCatalogProduct>(
+    `/api/v1/products/${encodeURIComponent(trimmed)}`,
+  );
+  if (!payload?.id) return null;
+  return mapCatalogProduct(payload);
 }
 
 /* ------------------------------------------------------------------ */

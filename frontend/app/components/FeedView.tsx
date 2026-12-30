@@ -7,8 +7,8 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type MouseEvent,
 } from "react";
+import CreatePostModal from "./CreatePostModal";
 import Footer from "./Footer";
 import {
   Avatar,
@@ -20,20 +20,20 @@ import {
 } from "./FeedShared";
 import { useAuth } from "../context/AuthContext";
 import { followUser, unfollowUser } from "../lib/api";
+import { canCreate } from "../lib/roles";
 import {
   FALLBACK_IMAGE,
   authorName,
   createComment,
-  createPost,
   deleteComment,
   errorMessage,
+  fetchCatalogProductById,
   fetchComments,
   fetchFeed,
   formatPrice,
   formatTimeAgo,
   isAuthError,
   postImage,
-  searchCatalogProducts,
   toggleLike,
   type CatalogProductSummary,
   type CommentItem,
@@ -50,18 +50,6 @@ const FEED_TABS: { id: FeedType; label: string }[] = [
   { id: "following", label: "Mengikuti" },
 ];
 
-const DEFAULT_PIN_COORDS: { x: number; y: number }[] = [
-  { x: 32, y: 62 },
-  { x: 68, y: 56 },
-  { x: 50, y: 36 },
-];
-
-interface DraftTaggedProduct {
-  product: CatalogProductSummary;
-  x: number;
-  y: number;
-}
-
 function withoutComment(list: CommentItem[], commentId: string): CommentItem[] {
   return list
     .filter((comment) => comment.id !== commentId)
@@ -75,15 +63,6 @@ function roleLabel(roles: string[]): { text: string; tone: "merchant" | "creator
   if (roles.includes("MERCHANT")) return { text: "Merchant", tone: "merchant" };
   if (roles.includes("CONTENT_CREATOR")) return { text: "Creator", tone: "creator" };
   return { text: "Member", tone: "member" };
-}
-
-function isValidMediaSource(value: string): boolean {
-  const trimmed = value.trim();
-  return (
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("/")
-  );
 }
 
 function ProductThumb({
@@ -186,550 +165,6 @@ function InlineCommentRow({
         )}
       </div>
     </div>
-  );
-}
-
-function PostComposerCard({
-  expanded,
-  onExpandedChange,
-  onPublished,
-  openPickerOnExpand,
-  onConsumeOpenPicker,
-}: {
-  expanded: boolean;
-  onExpandedChange: (open: boolean) => void;
-  onPublished: () => void;
-  openPickerOnExpand: boolean;
-  onConsumeOpenPicker: () => void;
-}) {
-  const { status, user, activeRole } = useAuth();
-  const canTagProducts = activeRole === "merchant" || activeRole === "creator";
-  const [caption, setCaption] = useState("");
-  const [mediaUrl, setMediaUrl] = useState("");
-  const [showProductPicker, setShowProductPicker] = useState(false);
-  const [productQuery, setProductQuery] = useState("");
-  const [catalogResults, setCatalogResults] = useState<CatalogProductSummary[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [selectedTags, setSelectedTags] = useState<DraftTaggedProduct[]>([]);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState("");
-  const [submitSuccess, setSubmitSuccess] = useState("");
-
-  useEffect(() => {
-    if (!canTagProducts || status !== "authenticated") return;
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const promoteId = params.get("promoteProduct")?.trim();
-    if (!promoteId) return;
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch(
-          `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001"}/api/v1/products/${encodeURIComponent(promoteId)}`,
-        );
-        if (!res.ok || cancelled) return;
-        const prod = (await res.json()) as {
-          id: string;
-          title?: string;
-          name?: string;
-          basePrice?: number | string;
-          thumbnail?: string | null;
-          images?: Array<{ imageUrl?: string }>;
-          shop?: { shopName?: string } | null;
-        };
-        if (cancelled || !prod?.id) return;
-        onExpandedChange(true);
-        setShowProductPicker(true);
-        setSelectedTags((prev) =>
-          prev.some((t) => t.product.id === prod.id)
-            ? prev
-            : [
-                ...prev,
-                {
-                  product: {
-                    id: prod.id,
-                    title: prod.title || prod.name || "Produk SocMark",
-                    basePrice: Number(prod.basePrice) || 0,
-                    storeName: prod.shop?.shopName || "SocMark Shop",
-                    thumbnail:
-                      prod.images?.[0]?.imageUrl ||
-                      prod.thumbnail ||
-                      FALLBACK_IMAGE,
-                  },
-                  x: 50,
-                  y: 50,
-                },
-              ],
-        );
-      } catch {
-        void 0;
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [canTagProducts, status, onExpandedChange]);
-
-  useEffect(() => {
-    if (!expanded || !openPickerOnExpand || !canTagProducts) return;
-    let cancelled = false;
-    Promise.resolve().then(() => {
-      if (cancelled) return;
-      setShowProductPicker(true);
-      onConsumeOpenPicker();
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [expanded, openPickerOnExpand, canTagProducts, onConsumeOpenPicker]);
-
-  useEffect(() => {
-    if (!expanded || !showProductPicker || !canTagProducts) return;
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      setCatalogLoading(true);
-      try {
-        const items = await searchCatalogProducts(productQuery, 8);
-        if (!cancelled) setCatalogResults(items);
-      } catch {
-        if (!cancelled) setCatalogResults([]);
-      } finally {
-        if (!cancelled) setCatalogLoading(false);
-      }
-    }, 220);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [expanded, showProductPicker, canTagProducts, productQuery]);
-
-  if (status === "loading") return null;
-
-  if (status !== "authenticated" || !user) {
-    return (
-      <section className="ig-composer-card" aria-label="Mulai berbagi di SocMark">
-        <div className="ig-composer-guest">
-          <div className="ig-composer-guest-text">
-            <span className="ig-composer-guest-title">Bagikan momen dan postingan media</span>
-            <span className="ig-composer-guest-sub">
-              Pengguna bisa posting media dan komentar; Merchant dapat menautkan produk langsung di postingan.
-            </span>
-          </div>
-          <div className="ig-composer-guest-actions">
-            <Link href="/login?next=/feed" className="ig-composer-login-btn">
-              Masuk
-            </Link>
-            <Link href="/register" className="ig-composer-register-btn">
-              Daftar
-            </Link>
-          </div>
-        </div>
-      </section>
-    );
-  }
-
-  const ownName = user.displayName || user.username || "Kamu";
-  const activeTags = canTagProducts ? selectedTags : [];
-  const resolvedPreview = isValidMediaSource(mediaUrl)
-    ? mediaUrl.trim()
-    : activeTags[0]?.product.thumbnail || "";
-
-  const toggleProductTag = (product: CatalogProductSummary) => {
-    if (!canTagProducts) return;
-    setSelectedTags((prev) => {
-      const exists = prev.some((item) => item.product.id === product.id);
-      if (exists) {
-        return prev.filter((item) => item.product.id !== product.id);
-      }
-      if (prev.length >= 3) return prev;
-      const coord = DEFAULT_PIN_COORDS[prev.length] ?? { x: 50, y: 50 };
-      return [...prev, { product, x: coord.x, y: coord.y }];
-    });
-  };
-
-  const handlePreviewClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!canTagProducts || activeTags.length === 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.round(((event.clientX - rect.left) / rect.width) * 100);
-    const y = Math.round(((event.clientY - rect.top) / rect.height) * 100);
-    const clampedX = Math.max(8, Math.min(92, x));
-    const clampedY = Math.max(8, Math.min(92, y));
-    setSelectedTags((prev) => {
-      if (prev.length === 0) return prev;
-      const next = [...prev];
-      const lastIndex = next.length - 1;
-      next[lastIndex] = { ...next[lastIndex], x: clampedX, y: clampedY };
-      return next;
-    });
-  };
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (submitting) return;
-    const trimmedCaption = caption.trim();
-    const trimmedUrl = mediaUrl.trim();
-
-    if (!trimmedCaption && !trimmedUrl && activeTags.length === 0) {
-      setSubmitError(
-        canTagProducts
-          ? "Tulis caption, pilih foto, atau tautkan minimal satu produk."
-          : "Tulis caption atau pilih foto terlebih dahulu.",
-      );
-      return;
-    }
-
-    if (trimmedUrl && !isValidMediaSource(trimmedUrl)) {
-      setSubmitError("URL gambar harus diawali https://, http://, atau /.");
-      return;
-    }
-
-    const finalMedia = trimmedUrl || activeTags[0]?.product.thumbnail || "";
-
-    setSubmitting(true);
-    setSubmitError("");
-    setSubmitSuccess("");
-    try {
-      await createPost({
-        caption: trimmedCaption,
-        mediaType: finalMedia ? "IMAGE" : "TEXT",
-        mediaUrl: finalMedia,
-        thumbnailUrl: finalMedia,
-        productTags:
-          canTagProducts && activeTags.length > 0
-            ? activeTags.map((tag) => ({
-                productId: tag.product.id,
-                coordinateX: tag.x,
-                coordinateY: tag.y,
-              }))
-            : undefined,
-      });
-      setCaption("");
-      setMediaUrl("");
-      setSelectedTags([]);
-      setShowProductPicker(false);
-      setSubmitSuccess("Postingan berhasil diterbitkan ke feed.");
-      onExpandedChange(false);
-      onPublished();
-    } catch (caught) {
-      setSubmitError(errorMessage(caught, "Gagal menerbitkan postingan."));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const roleText =
-    activeRole === "merchant"
-      ? "Merchant Store"
-      : activeRole === "creator"
-        ? "Creator Studio"
-        : "Akun Pengguna";
-
-  return (
-    <section className="ig-composer-card" aria-label="Buat postingan baru">
-      {submitSuccess && !expanded && (
-        <div
-          className="ig-composer-status success"
-          role="status"
-          style={{ marginBottom: "0.65rem" }}
-        >
-          {submitSuccess}
-        </div>
-      )}
-
-      {!expanded ? (
-        <div className="ig-composer-collapsed">
-          <Avatar
-            className="ig-avatar-img"
-            avatarUrl={user.avatarUrl}
-            label={ownName}
-          />
-          <button
-            type="button"
-            className="ig-composer-trigger"
-            onClick={() => {
-              setSubmitSuccess("");
-              setSubmitError("");
-              onExpandedChange(true);
-            }}
-          >
-            {canTagProducts
-              ? activeRole === "creator"
-                ? "Buat review produk affiliate atau bagikan konten hari ini..."
-                : "Bagikan konten toko atau tautkan produk hari ini..."
-              : "Bagikan foto atau cerita hari ini..."}
-          </button>
-          {canTagProducts && (
-            <button
-              type="button"
-              className="ig-composer-quick-tag"
-              onClick={() => {
-                setSubmitSuccess("");
-                setSubmitError("");
-                setShowProductPicker(true);
-                onExpandedChange(true);
-              }}
-              aria-label="Buat postingan dengan produk"
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
-                <line x1="3" y1="6" x2="21" y2="6" />
-                <path d="M16 10a4 4 0 0 1-8 0" />
-              </svg>
-              <span>Produk</span>
-            </button>
-          )}
-        </div>
-      ) : (
-        <form className="ig-composer-form" onSubmit={handleSubmit}>
-          <div className="ig-composer-head">
-            <div className="ig-composer-user">
-              <Avatar
-                className="ig-avatar-img"
-                avatarUrl={user.avatarUrl}
-                label={ownName}
-              />
-              <div>
-                <div className="ig-composer-name">{ownName}</div>
-                <div className="ig-composer-role-note">
-                  @{user.username} ({roleText})
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="ig-icon-close-btn"
-              onClick={() => onExpandedChange(false)}
-              aria-label="Tutup form postingan"
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-
-          {submitError && (
-            <div className="ig-composer-status error" role="alert">
-              {submitError}
-            </div>
-          )}
-
-          <textarea
-            className="ig-composer-textarea"
-            placeholder={
-              canTagProducts
-                ? "Tulis caption, promo produk, atau tambahkan #hashtag..."
-                : "Tulis caption atau cerita fotomu, tambahkan #hashtag..."
-            }
-            value={caption}
-            maxLength={500}
-            onChange={(event) => setCaption(event.target.value)}
-            aria-label="Caption postingan"
-          />
-
-          <div className="ig-composer-media-row">
-            <label className="ig-composer-label" htmlFor="ig-post-media-url">
-              URL Gambar (opsional)
-            </label>
-            <input
-              id="ig-post-media-url"
-              type="text"
-              className="ig-composer-input"
-              placeholder="https://images.unsplash.com/... (opsional)"
-              value={mediaUrl}
-              onChange={(event) => setMediaUrl(event.target.value)}
-            />
-          </div>
-
-          {resolvedPreview && (
-            <div
-              className="ig-preview-box"
-              onClick={canTagProducts ? handlePreviewClick : undefined}
-              role="presentation"
-              style={{ cursor: canTagProducts && activeTags.length > 0 ? "crosshair" : "default" }}
-            >
-              <SafeMediaImage
-                key={resolvedPreview}
-                className="ig-preview-img"
-                src={resolvedPreview}
-                alt="Pratinjau postingan"
-                loading="eager"
-              />
-              {activeTags.map((tag, idx) => (
-                <span
-                  key={tag.product.id}
-                  className="ig-preview-pin"
-                  style={{ left: `${tag.x}%`, top: `${tag.y}%` }}
-                >
-                  {idx + 1}
-                </span>
-              ))}
-              {canTagProducts && activeTags.length > 0 && (
-                <span className="ig-preview-hint">
-                  Klik foto untuk mengatur posisi pin produk terakhir
-                </span>
-              )}
-            </div>
-          )}
-
-          {canTagProducts && activeTags.length > 0 && (
-            <div className="ig-selected-tags">
-              {activeTags.map((tag, idx) => (
-                <span key={tag.product.id} className="ig-selected-chip">
-                  <span>{idx + 1}</span>
-                  <span className="ig-selected-chip-text">{tag.product.title}</span>
-                  <button
-                    type="button"
-                    className="ig-chip-remove"
-                    onClick={() => toggleProductTag(tag.product)}
-                    aria-label={`Hapus produk ${tag.product.title}`}
-                  >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.6"
-                      strokeLinecap="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M18 6 6 18M6 6l12 12" />
-                    </svg>
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {canTagProducts && showProductPicker && (
-            <div className="ig-tag-picker">
-              <label className="ig-composer-label" htmlFor="ig-product-search">
-                Tautkan Produk Marketplace (maksimal 3 produk)
-              </label>
-              <input
-                id="ig-product-search"
-                type="text"
-                className="ig-composer-input"
-                placeholder="Cari nama produk..."
-                value={productQuery}
-                onChange={(event) => setProductQuery(event.target.value)}
-              />
-              <div className="ig-picker-results">
-                {catalogLoading && (
-                  <p className="ig-comment-note">Mencari produk aktif...</p>
-                )}
-                {!catalogLoading && catalogResults.length === 0 && (
-                  <p className="ig-comment-note">Produk tidak ditemukan.</p>
-                )}
-                {!catalogLoading &&
-                  catalogResults.map((item) => {
-                    const picked = activeTags.some((tag) => tag.product.id === item.id);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`ig-picker-row ${picked ? "picked" : ""}`}
-                        onClick={() => toggleProductTag(item)}
-                        aria-pressed={picked}
-                      >
-                        <ProductThumb
-                          src={item.thumbnail}
-                          alt={item.title}
-                          className="ig-picker-thumb"
-                        />
-                        <span className="ig-picker-meta">
-                          <span className="ig-picker-title">{item.title}</span>
-                          <span className="ig-picker-sub">
-                            {item.storeName} - {formatPrice(item.basePrice)}
-                          </span>
-                        </span>
-                        <span className="ig-picker-badge">
-                          {picked ? "Terpilih" : "Tautkan"}
-                        </span>
-                      </button>
-                    );
-                  })}
-              </div>
-            </div>
-          )}
-
-          <div className="ig-composer-footer">
-            <div className="ig-composer-meta">
-              {canTagProducts ? (
-                <button
-                  type="button"
-                  className={`ig-tag-toggle-btn ${showProductPicker ? "active" : ""}`}
-                  onClick={() => setShowProductPicker((prev) => !prev)}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
-                    <line x1="7" y1="7" x2="7.01" y2="7" />
-                  </svg>
-                  <span>
-                    {activeTags.length > 0
-                      ? `${activeTags.length} Produk Ditautkan`
-                      : "Tautkan Produk"}
-                  </span>
-                </button>
-              ) : (
-                <span className="ig-comment-note">
-                  Postingan media (tautan produk untuk Creator Affiliate &amp; Merchant)
-                </span>
-              )}
-            </div>
-            <div className="ig-composer-actions">
-              <button
-                type="button"
-                className="ig-btn-secondary"
-                onClick={() => onExpandedChange(false)}
-                disabled={submitting}
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                className="ig-btn-primary"
-                disabled={submitting}
-              >
-                {submitting ? "Menerbitkan..." : "Posting"}
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
-    </section>
   );
 }
 
@@ -1320,13 +755,51 @@ export default function FeedView() {
   const [notice, setNotice] = useState<Notice | null>(null);
 
   const [composerOpen, setComposerOpen] = useState(false);
-  const [openPickerOnExpand, setOpenPickerOnExpand] = useState(false);
+  const [initialTagProduct, setInitialTagProduct] =
+    useState<CatalogProductSummary | null>(null);
+  const [toastMessage, setToastMessage] = useState("");
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef<() => void>(() => {});
 
+  const canCreatePost = status === "authenticated" && canCreate(activeRole);
+  const composerRole: "creator" | "merchant" =
+    activeRole === "merchant" ? "merchant" : "creator";
   const followingNeedsLogin = feedType === "following" && status === "guest";
   const ownName = user?.displayName || user?.username || "Kamu";
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(""), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
+
+  useEffect(() => {
+    if (!canCreatePost || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const promoteId = params.get("promoteProduct")?.trim();
+    if (!promoteId) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const product = await fetchCatalogProductById(promoteId);
+        if (cancelled || !product) return;
+        setInitialTagProduct(product);
+        setComposerOpen(true);
+        params.delete("promoteProduct");
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+        window.history.replaceState(null, "", nextUrl);
+      } catch {
+        void 0;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canCreatePost]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1450,11 +923,27 @@ export default function FeedView() {
     setReloadKey((key) => key + 1);
   };
 
-  const handlePublished = () => {
+  const handleOpenCreateModal = () => {
+    if (!canCreatePost) return;
+    setInitialTagProduct(null);
+    setComposerOpen(true);
+  };
+
+  const handleCloseCreateModal = () => {
+    setComposerOpen(false);
+    setInitialTagProduct(null);
+  };
+
+  const handlePostCreated = () => {
+    setComposerOpen(false);
+    setInitialTagProduct(null);
+    setToastMessage("Postingan berhasil diterbitkan ke feed.");
     if (feedType !== "for_you") {
       setLoading(true);
       setFeedType("for_you");
     } else {
+      setLoading(true);
+      setError("");
       setReloadKey((key) => key + 1);
     }
   };
@@ -1554,16 +1043,6 @@ export default function FeedView() {
     }));
   };
 
-  const handleOpenComposerFromBar = () => {
-    if (status !== "authenticated") {
-      promptLogin("Masuk untuk mulai membuat postingan.");
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-    setComposerOpen(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
   const railRoleLabel =
     activeRole === "merchant"
       ? "Merchant Store"
@@ -1594,25 +1073,27 @@ export default function FeedView() {
             <Link href="/products" className="ig-top-catalog-link">
               Katalog
             </Link>
-            <button
-              type="button"
-              className="ig-top-create-btn"
-              onClick={handleOpenComposerFromBar}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.6"
-                strokeLinecap="round"
-                aria-hidden="true"
+            {canCreatePost && (
+              <button
+                type="button"
+                className="ig-top-create-btn"
+                onClick={handleOpenCreateModal}
               >
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              <span>Posting</span>
-            </button>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                <span>Create Post</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1628,13 +1109,31 @@ export default function FeedView() {
             />
           )}
 
-          <PostComposerCard
-            expanded={composerOpen}
-            onExpandedChange={setComposerOpen}
-            onPublished={handlePublished}
-            openPickerOnExpand={openPickerOnExpand}
-            onConsumeOpenPicker={() => setOpenPickerOnExpand(false)}
-          />
+          {status === "guest" && (
+            <section
+              className="ig-composer-card"
+              aria-label="Gabung ke komunitas SocMark"
+            >
+              <div className="ig-composer-guest">
+                <div className="ig-composer-guest-text">
+                  <span className="ig-composer-guest-title">
+                    Jelajahi inspirasi belanja di SocMark
+                  </span>
+                  <span className="ig-composer-guest-sub">
+                    Masuk untuk menyukai, berkomentar, atau beralih ke mode Kreator dan Merchant.
+                  </span>
+                </div>
+                <div className="ig-composer-guest-actions">
+                  <Link href="/login?next=/feed" className="ig-composer-login-btn">
+                    Masuk
+                  </Link>
+                  <Link href="/register" className="ig-composer-register-btn">
+                    Daftar
+                  </Link>
+                </div>
+              </div>
+            </section>
+          )}
 
           {loading && (
             <>
@@ -1769,26 +1268,13 @@ export default function FeedView() {
                     </span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="ig-btn-primary"
-                  onClick={handleOpenComposerFromBar}
-                >
-                  Buat Postingan Baru
-                </button>
-                {(activeRole === "merchant" || activeRole === "creator") && (
+                {canCreatePost && (
                   <button
                     type="button"
-                    className="ig-btn-secondary"
-                    onClick={() => {
-                      setOpenPickerOnExpand(true);
-                      setComposerOpen(true);
-                      window.scrollTo({ top: 0, behavior: "smooth" });
-                    }}
+                    className="ig-btn-primary"
+                    onClick={handleOpenCreateModal}
                   >
-                    {activeRole === "creator"
-                      ? "Post Produk Affiliate"
-                      : "Post dengan Tautan Produk"}
+                    + Create Post
                   </button>
                 )}
                 {activeRole === "creator" && (
@@ -1873,6 +1359,40 @@ export default function FeedView() {
           </div>
         </aside>
       </main>
+
+      {composerOpen && canCreatePost && (
+        <CreatePostModal
+          activeRole={composerRole}
+          initialProduct={initialTagProduct}
+          onClose={handleCloseCreateModal}
+          onCreated={handlePostCreated}
+        />
+      )}
+
+      {toastMessage && (
+        <div className="cpm-toast" role="status" aria-live="polite">
+          <span>{toastMessage}</span>
+          <button
+            type="button"
+            className="cpm-toast-close"
+            onClick={() => setToastMessage("")}
+            aria-label="Tutup pemberitahuan"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      )}
 
       <Footer />
     </div>
