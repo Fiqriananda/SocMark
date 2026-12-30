@@ -107,6 +107,24 @@ export interface ApiEscrowTransaction {
   createdAt?: string;
 }
 
+export interface ApiShippingAddress {
+  name?: string;
+  fullName?: string;
+  recipientName?: string;
+  phone?: string;
+  full?: string;
+  address?: string;
+  street?: string;
+  city?: string;
+  province?: string;
+  state?: string;
+  postalCode?: string;
+  zip?: string;
+  country?: string;
+  notes?: string;
+  [key: string]: unknown;
+}
+
 export interface ApiOrder {
   id: string;
   orderNumber: string;
@@ -118,6 +136,7 @@ export interface ApiOrder {
   platformFee: number;
   taxAmount: number;
   totalAmount: number;
+  shippingAddress?: ApiShippingAddress | null;
   shippingCarrier?: string | null;
   trackingNumber?: string | null;
   createdAt: string;
@@ -193,6 +212,14 @@ export async function fetchOrders(
     `/api/v1/orders${suffix}`,
     { method: "GET" },
     "Gagal memuat daftar pesanan.",
+  );
+}
+
+export async function fetchOrderById(orderId: string): Promise<ApiOrder> {
+  return requestOrderJson<ApiOrder>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}`,
+    { method: "GET" },
+    "Gagal memuat detail pesanan.",
   );
 }
 

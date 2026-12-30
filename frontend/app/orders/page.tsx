@@ -385,15 +385,14 @@ function EscrowBanner({ order }: { order: Order }) {
 
   if (isRefunded) {
     return (
-      <div className="escrow-order-banner dispute-banner">
+      <div className="escrow-order-banner cancelled-banner">
         <Icon name="shield" />
         <div>
           <p className="banner-title">
-            Dana sebesar <strong>{formatPrice(order.total)}</strong> telah
-            dikembalikan (Refunded).
+            Funds of <strong>{formatPrice(order.total)}</strong> have been refunded.
           </p>
           <p className="banner-note">
-            Pengembalian dana escrow untuk pesanan ini telah diproses.
+            The escrow refund for this order has been processed.
           </p>
         </div>
       </div>
@@ -402,12 +401,12 @@ function EscrowBanner({ order }: { order: Order }) {
 
   if (order.apiStatus === "cancelled") {
     return (
-      <div className="escrow-order-banner payment-pending-banner">
-        <Icon name="alert" />
+      <div className="escrow-order-banner cancelled-banner">
+        <Icon name="close" />
         <div>
-          <p className="banner-title">Pesanan ini telah dibatalkan</p>
+          <p className="banner-title">This order has been cancelled</p>
           <p className="banner-note">
-            Tidak ada dana escrow yang ditahan untuk pesanan ini.
+            No escrow funds are being held for this order.
           </p>
         </div>
       </div>
@@ -419,10 +418,10 @@ function EscrowBanner({ order }: { order: Order }) {
       <div className="escrow-order-banner dispute-banner">
         <Icon name="alert" />
         <div>
-          <p className="banner-title">Dispute sedang ditinjau</p>
+          <p className="banner-title">Dispute in review</p>
           <p className="banner-note">
-            Dana sebesar {formatPrice(order.total)} tetap aman di escrow hingga tim
-            SocMark menyelesaikan laporan Anda.
+            {formatPrice(order.total)} remains safely held in escrow while the
+            SocMark team reviews your report.
           </p>
         </div>
       </div>
@@ -436,7 +435,7 @@ function EscrowBanner({ order }: { order: Order }) {
         <div>
           <p className="banner-title">Payment is waiting for you</p>
           <p className="banner-note">
-            Selesaikan pembayaran agar dana Anda terlindungi oleh Escrow SocMark.
+            Complete your payment so your funds are protected by SocMark Escrow.
           </p>
         </div>
       </div>
@@ -449,13 +448,13 @@ function EscrowBanner({ order }: { order: Order }) {
         <Icon name="shield" />
         <div>
           <p className="banner-title">
-            Dana sebesar <strong>{formatPrice(order.total)}</strong> telah diteruskan
-            ke penjual.
+            Funds of <strong>{formatPrice(order.total)}</strong> have been released
+            to the seller.
           </p>
           <p className="banner-note">
             {order.releasedAt
-              ? `Dilepas pada ${formatOrderDate(order.releasedAt)}. Terima kasih telah berbelanja di SocMark.`
-              : "Transaksi selesai. Terima kasih telah berbelanja di SocMark."}
+              ? `Released on ${formatOrderDate(order.releasedAt)}. Thank you for shopping on SocMark.`
+              : "Transaction complete. Thank you for shopping on SocMark."}
           </p>
         </div>
       </div>
@@ -467,13 +466,13 @@ function EscrowBanner({ order }: { order: Order }) {
       <Icon name="shield" />
       <div>
         <p className="banner-title">
-          Dana sebesar <strong>{formatPrice(order.total)}</strong> berada di Escrow
-          SocMark.
+          Funds of <strong>{formatPrice(order.total)}</strong> are held in SocMark
+          Escrow.
         </p>
         <p className="banner-note">
           {order.payoutReleaseDue
-            ? `Dana otomatis dilepas ke penjual pada ${formatOrderDate(order.payoutReleaseDue)} jika tidak ada komplain.`
-            : "Dana otomatis dilepas ke penjual dalam 48 jam setelah barang terkirim jika tidak ada komplain."}
+            ? `Funds will automatically release to the seller on ${formatOrderDate(order.payoutReleaseDue)} if no dispute is raised.`
+            : "Funds automatically release to the seller 48 hours after delivery if no dispute is raised."}
         </p>
       </div>
     </div>
@@ -531,7 +530,12 @@ function OrderCard({
           <span className="order-package-icon">
             <Icon name="package" />
           </span>
-          <span className="order-id">Order #{order.orderNumber}</span>
+          <Link
+            className="order-id order-id-link"
+            href={`/orders/${encodeURIComponent(order.id)}`}
+          >
+            Order #{order.orderNumber}
+          </Link>
           <span className="order-date">{order.date}</span>
         </div>
         <span
@@ -633,6 +637,13 @@ function OrderCard({
         <div className="order-action-buttons">
           <Link
             className="btn-secondary"
+            href={`/orders/${encodeURIComponent(order.id)}`}
+          >
+            <Icon name="package" />
+            <span>View Details</span>
+          </Link>
+          <Link
+            className="btn-secondary"
             href={
               isMerchantView && order.buyerId
                 ? `/chat?recipientId=${encodeURIComponent(order.buyerId)}`
@@ -649,13 +660,13 @@ function OrderCard({
               disabled={statusBusy}
               onClick={() => onQuickStatus(order, "processing")}
             >
-              <span>Proses Pesanan</span>
+              <span>Process Order</span>
             </button>
           )}
           {canShipOrder && (
             <button className="btn-primary" type="button" onClick={() => onShip(order)}>
               <Icon name="truck" />
-              <span>Kirim &amp; Input Resi</span>
+              <span>Ship &amp; Add Tracking</span>
             </button>
           )}
           {canMarkDelivered && (
@@ -666,7 +677,7 @@ function OrderCard({
               onClick={() => onQuickStatus(order, "delivered")}
             >
               <Icon name="check" />
-              <span>Tandai Tiba</span>
+              <span>Mark Delivered</span>
             </button>
           )}
           {canMarkCompleted && (
@@ -677,7 +688,7 @@ function OrderCard({
               onClick={() => onQuickStatus(order, "completed")}
             >
               <Icon name="check" />
-              <span>Tandai Selesai</span>
+              <span>Mark Completed</span>
             </button>
           )}
           {canCancelOrder && (
@@ -687,7 +698,7 @@ function OrderCard({
               disabled={statusBusy}
               onClick={() => onQuickStatus(order, "cancelled")}
             >
-              <span>Batalkan</span>
+              <span>Cancel Order</span>
             </button>
           )}
           {canRaiseDispute && (
@@ -785,7 +796,7 @@ export default function OrdersPage() {
     logout();
     setToast({
       type: "error",
-      message: "Sesi Anda telah berakhir. Silakan masuk kembali.",
+      message: "Your session has expired. Please sign in again.",
     });
   }, [logout]);
 
@@ -858,7 +869,7 @@ export default function OrdersPage() {
           return;
         }
         setErrorMessage(
-          err instanceof Error ? err.message : "Gagal memuat daftar pesanan.",
+          err instanceof Error ? err.message : "Failed to load orders.",
         );
         setOrders([]);
       } finally {
@@ -927,7 +938,7 @@ export default function OrdersPage() {
       setToast({
         type: "error",
         message:
-          err instanceof Error ? err.message : "Gagal mengkonfirmasi pengiriman.",
+          err instanceof Error ? err.message : "Failed to confirm delivery.",
       });
     } finally {
       setSubmitting(false);
@@ -960,7 +971,7 @@ export default function OrdersPage() {
       }
       setToast({
         type: "error",
-        message: err instanceof Error ? err.message : "Gagal mengirim dispute.",
+        message: err instanceof Error ? err.message : "Failed to submit dispute.",
       });
     } finally {
       setSubmitting(false);
@@ -997,7 +1008,7 @@ export default function OrdersPage() {
         message:
           err instanceof Error
             ? err.message
-            : "Gagal memperbarui informasi pengiriman.",
+            : "Failed to update shipment tracking.",
       });
     } finally {
       setSubmitting(false);
@@ -1015,7 +1026,7 @@ export default function OrdersPage() {
       applyUpdatedOrder(targetOrder.status, updated);
       setToast({
         type: "success",
-        message: `Status order #${targetOrder.orderNumber} diperbarui ke ${nextStatus}.`,
+        message: `Order #${targetOrder.orderNumber} status updated to ${nextStatus}.`,
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -1027,7 +1038,7 @@ export default function OrdersPage() {
         message:
           err instanceof Error
             ? err.message
-            : "Gagal memperbarui status pesanan.",
+            : "Failed to update order status.",
       });
     } finally {
       setSubmitting(false);
@@ -1049,8 +1060,8 @@ export default function OrdersPage() {
             </h1>
             <p>
               {isMerchantView
-                ? "Kelola pembaruan status pesanan, pengiriman, dan pencairan escrow toko Anda."
-                : "Lacak status pengiriman dan pelepasan dana transaksi Anda."}
+                ? "Manage your store order status updates, shipments, and escrow payouts."
+                : "Track your order shipments and escrow payment releases."}
             </p>
             {isMerchantView && (
               <div style={{ marginTop: "0.75rem" }}>
@@ -1059,7 +1070,7 @@ export default function OrdersPage() {
                   className="btn-secondary"
                   style={{ textDecoration: "none", display: "inline-flex" }}
                 >
-                  <span>Buka Merchant Panel (Bulk Update)</span>
+                  <span>Open Merchant Panel (Bulk Update)</span>
                 </Link>
               </div>
             )}
@@ -1106,7 +1117,7 @@ export default function OrdersPage() {
                   <Icon name="clock" />
                 </span>
                 <h3>Loading orders...</h3>
-                <p>Sedang mengambil data pesanan terbaru dari server.</p>
+                <p>Fetching your latest orders from the server.</p>
               </div>
             ) : authStatus === "guest" ? (
               <div className="orders-empty-state">
@@ -1114,7 +1125,7 @@ export default function OrdersPage() {
                   <Icon name="package" />
                 </span>
                 <h3>Sign in to view your orders</h3>
-                <p>Masuk ke akun SocMark untuk melihat riwayat pesanan dan escrow.</p>
+                <p>Sign in to your SocMark account to view your order and escrow history.</p>
                 <Link className="btn-primary" href="/login">
                   Sign in
                 </Link>
@@ -1161,15 +1172,15 @@ export default function OrdersPage() {
                 <span>
                   <Icon name="package" />
                 </span>
-                <h3>{activeFilter === "All" ? "Belum ada pesanan" : "No orders in this category"}</h3>
+                <h3>{activeFilter === "All" ? "No orders yet" : "No orders in this category"}</h3>
                 <p>
                   {activeFilter === "All"
-                    ? "Mulai belanja di katalog produk atau feed kreator untuk melihat pesanan di sini."
-                    : "Pesanan dengan status ini akan muncul di sini."}
+                    ? "Start shopping from the product catalog or creator feed to see your orders here."
+                    : "Orders with this status will appear here."}
                 </p>
                 {activeFilter === "All" ? (
                   <Link href="/products" className="btn-primary" style={{ textDecoration: "none" }}>
-                    Jelajahi Produk
+                    Explore Products
                   </Link>
                 ) : (
                   <button type="button" onClick={() => handleSelectFilter("All")}>
@@ -1211,9 +1222,8 @@ export default function OrdersPage() {
             </span>
             <h2 id="confirm-title">Confirm you received this order?</h2>
             <p>
-              Setelah dikonfirmasi, <strong>{formatPrice(confirmationOrder.total)}</strong>{" "}
-              akan langsung diteruskan ke rekening penjual. Aksi ini tidak dapat
-              dibatalkan.
+              Once confirmed, <strong>{formatPrice(confirmationOrder.total)}</strong>{" "}
+              will be released immediately to the seller. This action cannot be undone.
             </p>
             <div className="modal-order-ref">Order #{confirmationOrder.orderNumber}</div>
             <div className="modal-actions">
@@ -1267,8 +1277,8 @@ export default function OrdersPage() {
             </span>
             <h2 id="dispute-title">Report an issue</h2>
             <p>
-              Jelaskan masalah pada pesanan #{disputeOrder.orderNumber}. Dana escrow akan
-              tetap aman saat tim kami meninjau laporan.
+              Describe the issue with order #{disputeOrder.orderNumber}. Escrow funds
+              will remain safely on hold while our team reviews your report.
             </p>
             <form onSubmit={(event) => void submitDispute(event)}>
               <label htmlFor="dispute-reason">What happened?</label>
@@ -1276,7 +1286,7 @@ export default function OrdersPage() {
                 id="dispute-reason"
                 value={disputeReason}
                 onChange={(event) => setDisputeReason(event.target.value)}
-                placeholder="Contoh: barang yang diterima rusak atau tidak sesuai deskripsi..."
+                placeholder="Example: The item arrived damaged or does not match the description..."
                 minLength={DISPUTE_MIN_LENGTH}
                 maxLength={DISPUTE_MAX_LENGTH}
                 disabled={submitting}
@@ -1337,7 +1347,7 @@ export default function OrdersPage() {
             </span>
             <h2 id="ship-title">Update shipment tracking</h2>
             <p>
-              Masukkan nama kurir dan nomor resi untuk pesanan #{shipOrder.orderNumber}.
+              Enter the courier name and tracking number for order #{shipOrder.orderNumber}.
             </p>
             <form onSubmit={(event) => void submitShipment(event)}>
               <label htmlFor="shipping-carrier">Shipping carrier</label>
@@ -1346,7 +1356,7 @@ export default function OrdersPage() {
                 type="text"
                 value={shippingCarrier}
                 onChange={(event) => setShippingCarrier(event.target.value)}
-                placeholder="Contoh: J&T Express"
+                placeholder="e.g. J&T Express"
                 maxLength={64}
                 disabled={submitting}
                 required
@@ -1357,7 +1367,7 @@ export default function OrdersPage() {
                 type="text"
                 value={trackingNumber}
                 onChange={(event) => setTrackingNumber(event.target.value)}
-                placeholder="Contoh: JT889210293"
+                placeholder="e.g. JT889210293"
                 maxLength={128}
                 disabled={submitting}
                 required
