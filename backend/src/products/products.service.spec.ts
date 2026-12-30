@@ -170,4 +170,52 @@ describe('ProductsService', () => {
       }),
     );
   });
+
+  it('filters active products server-side by ownerId', async () => {
+    productFindMany.mockResolvedValue([]);
+    productCount.mockResolvedValue(0);
+    const query = Object.assign(new ListProductsDto(), {
+      page: 1,
+      limit: 12,
+      ownerId: '8f2c4b48-5a34-4ac4-9a2f-3212c85678a1',
+    });
+
+    await service.findAll(query);
+
+    expect(productFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: ProductStatus.active,
+          shop: { ownerId: '8f2c4b48-5a34-4ac4-9a2f-3212c85678a1' },
+        }),
+      }),
+    );
+  });
+
+  it('clears categoryId when explicitly set to null during update', async () => {
+    productFindFirst.mockResolvedValue({
+      id: 'product-1',
+      shopId: 'shop-1',
+      variants: [],
+    });
+    shopFindUnique.mockResolvedValue({
+      id: 'shop-1',
+      ownerId: 'merchant-1',
+    });
+    productUpdate.mockResolvedValue({
+      id: 'product-1',
+      title: 'Kemeja Flanel',
+      categoryId: null,
+    });
+
+    await service.update('merchant-1', 'product-1', { categoryId: null });
+
+    expect(categoryFindUnique).not.toHaveBeenCalled();
+    expect(productUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'product-1' },
+        data: expect.objectContaining({ categoryId: null }),
+      }),
+    );
+  });
 });

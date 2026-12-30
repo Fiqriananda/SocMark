@@ -6,10 +6,39 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Footer from "../components/Footer";
 import { useAuth } from "../context/AuthContext";
-import { aiBotSellerAssist, apiFetch } from "../lib/api";
+import { aiBotSellerAssist, apiFetch, fetchMerchantDashboard } from "../lib/api";
 import "./merchant-product-modal.css";
 
 type SortOrder = "latest" | "price_asc" | "price_desc";
+type ProductStatusValue = "active" | "draft" | "out_of_stock" | "archived";
+
+const PRODUCT_STATUS_OPTIONS: { value: ProductStatusValue; label: string }[] = [
+  { value: "active", label: "Active (Visible in catalog)" },
+  { value: "draft", label: "Draft" },
+  { value: "out_of_stock", label: "Out of stock" },
+  { value: "archived", label: "Archived" },
+];
+
+function toProductStatus(status?: string | null): ProductStatusValue {
+  if (status === "active" || status === "draft" || status === "out_of_stock" || status === "archived") {
+    return status;
+  }
+  return "active";
+}
+
+function parseImageUrls(raw: string): { urls: string[]; invalid: string | null } {
+  const urls = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const invalid = urls.find((u) => !/^https?:\/\//i.test(u) && !u.startsWith("/")) ?? null;
+  return { urls, invalid };
+}
+
+function formatMutationError(status: number, body: { message?: string | string[] } | null, fallback: string) {
+  if (status === 401) return "Session expired. Please sign in again.";
+  if (status === 403) return "You do not have permission to manage this product.";
+  if (status === 404) return "Product not found or already removed.";
+  const msg = Array.isArray(body?.message) ? body.message.join(", ") : body?.message;
+  return msg || fallback;
+}
 
 const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
   { value: "latest", label: "Featured" },
@@ -50,6 +79,7 @@ interface ApiProduct {
   name?: string;
   slug: string;
   description: string;
+  status?: string;
   basePrice: number | string;
   currency?: string | null;
   condition?: string;
@@ -58,6 +88,7 @@ interface ApiProduct {
   variants?: ApiProductVariant[];
   shop?: {
     id: string;
+    ownerId?: string | null;
     shopName: string;
     slug: string;
     ratingAvg?: number | string | null;
@@ -90,41 +121,79 @@ function formatPrice(amount: number | string, currency = "USD") {
 }
 
 function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
-  const { status: authStatus, activeRole } = useAuth();
+  const { status: authStatus, activeRole, user } = useAuth();
   const isMerchant = authStatus === "authenticated" && activeRole === "merchant";
+  const currentUserId = user?.id ?? null;
 
   const [products, setProducts] = useState<ApiProduct[]>([]);
   const [meta, setMeta] = useState({ page: 1, limit: 12, total: 0, totalPages: 1 });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [myShopOnly, setMyShopOnly] = useState(false);
+  const [merchantCategories, setMerchantCategories] = useState<Array<{ id: number; name: string }>>([]);
+  const categoriesLoadedRef = useRef(false);
+
+  const loadMerchantCategories = useCallback(() => {
+    if (!isMerchant || categoriesLoadedRef.current) return;
+    categoriesLoadedRef.current = true;
+    void fetchMerchantDashboard()
+      .then((res) => {
+        if (Array.isArray(res.categories)) {
+          setMerchantCategories(res.categories.map((c) => ({ id: c.id, name: c.name })));
+        }
+      })
+      .catch(() => {
+        categoriesLoadedRef.current = false;
+      });
+  }, [isMerchant]);
+
+  const [showProductModal, setShowProductModal] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<ApiProduct | null>(null);
   const [newName, setNewName] = useState("");
   const [newPrice, setNewPrice] = useState("");
   const [newCategoryId, setNewCategoryId] = useState("");
-  const [newImageUrl, setNewImageUrl] = useState("");
+  const [newImagesText, setNewImagesText] = useState("");
   const [newDescription, setNewDescription] = useState("");
-  const [newStatus, setNewStatus] = useState<"active" | "draft">("active");
-  const [creating, setCreating] = useState(false);
+  const [newStatus, setNewStatus] = useState<ProductStatusValue>("active");
+  const [saving, setSaving] = useState(false);
   const [draftingAi, setDraftingAi] = useState(false);
   const [formError, setFormError] = useState("");
+
+  const [archivingProduct, setArchivingProduct] = useState<ApiProduct | null>(null);
+  const [archiving, setArchiving] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
   const [toast, setToast] = useState("");
+
+  const effectiveMyShopOnly = isMerchant && myShopOnly;
+  const canManageProduct = useCallback(
+    (product: ApiProduct) =>
+      Boolean(isMerchant && currentUserId && product.shop?.ownerId === currentUserId),
+    [isMerchant, currentUserId],
+  );
 
   const [activeCategory, setActiveCategory] = useState("All");
   const [search, setSearch] = useState(initialQuery);
   const [debouncedSearch, setDebouncedSearch] = useState(initialQuery.trim());
   const [sortOrder, setSortOrder] = useState<SortOrder>("latest");
 
+  const isModalOpen = showProductModal || Boolean(archivingProduct);
+
   useEffect(() => {
-    if (!showAddModal) return;
+    if (!isModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && !creating) {
-        setShowAddModal(false);
-      }
+      if (event.key !== "Escape") return;
+      if (archivingProduct && !archiving) setArchivingProduct(null);
+      else if (showProductModal && !saving) setShowProductModal(false);
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showAddModal, creating]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isModalOpen, showProductModal, saving, archivingProduct, archiving]);
   const [isSortOpen, setIsSortOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const sortContainerRef = useRef<HTMLDivElement>(null);
@@ -171,8 +240,11 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
         if (debouncedSearch) {
           params.set("search", debouncedSearch);
         }
+        if (effectiveMyShopOnly && currentUserId) {
+          params.set("ownerId", currentUserId);
+        }
 
-        const res = await apiFetch(`/api/v1/products?${params.toString()}`);
+        const res = await apiFetch(`/api/v1/products?${params.toString()}`, { cache: "no-store" });
         const payload = (await res.json().catch(() => null)) as
           | ProductsResponse
           | { message?: string | string[] }
@@ -215,7 +287,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
     return () => {
       cancelled = true;
     };
-  }, [page, sortOrder, debouncedSearch, reloadNonce]);
+  }, [page, sortOrder, debouncedSearch, reloadNonce, effectiveMyShopOnly, currentUserId]);
 
   const fetchProducts = useCallback(() => {
     setLoading(true);
@@ -285,13 +357,19 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
 
   const availableCategories = useMemo(() => {
     const map = new Map<number, string>();
+    for (const cat of merchantCategories) map.set(cat.id, cat.name);
     for (const product of products) {
       if (product.category?.id && product.category?.name) {
         map.set(product.category.id, product.category.name);
       }
     }
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [products]);
+    if (editingProduct?.category?.id && editingProduct.category.name) {
+      map.set(editingProduct.category.id, editingProduct.category.name);
+    }
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [merchantCategories, products, editingProduct]);
 
   useEffect(() => {
     if (!toast) return;
@@ -317,9 +395,35 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
     }
   }
 
-  async function handleCreateProduct(event: FormEvent<HTMLFormElement>) {
+  function openAddModal() {
+    loadMerchantCategories();
+    setEditingProduct(null);
+    setNewName("");
+    setNewPrice("");
+    setNewCategoryId("");
+    setNewImagesText("");
+    setNewDescription("");
+    setNewStatus("active");
+    setFormError("");
+    setShowProductModal(true);
+  }
+
+  function openEditModal(product: ApiProduct) {
+    loadMerchantCategories();
+    setEditingProduct(product);
+    setNewName(product.name || product.title || "");
+    setNewPrice(String(Number(product.basePrice ?? 0)));
+    setNewCategoryId(product.category?.id ? String(product.category.id) : "");
+    setNewImagesText((product.images ?? []).map((img) => img.imageUrl).filter(Boolean).join("\n"));
+    setNewDescription(product.description ?? "");
+    setNewStatus(toProductStatus(product.status));
+    setFormError("");
+    setShowProductModal(true);
+  }
+
+  async function handleSaveProduct(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (creating) return;
+    if (saving) return;
 
     const trimmedName = newName.trim();
     const trimmedDescription = newDescription.trim();
@@ -328,55 +432,111 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
       setFormError("Product name and description are required.");
       return;
     }
-    if (!Number.isFinite(parsedPrice) || parsedPrice < 0.01) {
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0.01 || parsedPrice > 99999999.99) {
       setFormError("Enter a valid price greater than 0.");
       return;
     }
 
-    const trimmedImage = newImageUrl.trim();
-    if (trimmedImage && !/^https?:\/\//i.test(trimmedImage)) {
-      setFormError("Image URL must start with http:// or https://.");
+    const { urls: imageUrls, invalid } = parseImageUrls(newImagesText);
+    if (invalid) {
+      setFormError("Image URLs must start with http://, https://, or /.");
       return;
     }
 
-    setCreating(true);
+    const isEditing = Boolean(editingProduct);
+    setSaving(true);
     setFormError("");
     try {
-      const res = await apiFetch("/api/v1/products", {
-        method: "POST",
-        body: JSON.stringify({
-          name: trimmedName,
-          description: trimmedDescription,
-          basePrice: parsedPrice,
-          status: newStatus,
-          ...(newCategoryId ? { categoryId: Number(newCategoryId) } : {}),
-          ...(trimmedImage ? { images: [trimmedImage] } : {}),
-        }),
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        description: trimmedDescription,
+        basePrice: Math.round(parsedPrice * 100) / 100,
+        status: newStatus,
+        ...(isEditing
+          ? { categoryId: newCategoryId ? Number(newCategoryId) : null }
+          : newCategoryId
+            ? { categoryId: Number(newCategoryId) }
+            : {}),
+        ...(isEditing || imageUrls.length > 0 ? { images: imageUrls } : {}),
+      };
+
+      const res = await apiFetch(
+        isEditing ? `/api/v1/products/${encodeURIComponent(editingProduct!.id)}` : "/api/v1/products",
+        { method: isEditing ? "PUT" : "POST", body: JSON.stringify(payload) },
+      );
+      const body = (await res.json().catch(() => null)) as ApiProduct | { message?: string | string[] } | null;
+
+      if (!res.ok) {
+        if (isEditing && res.status === 404) {
+          setProducts((prev) => prev.filter((item) => item.id !== editingProduct!.id));
+          void fetchProducts();
+        }
+        throw new Error(
+          formatMutationError(
+            res.status,
+            body && "message" in body ? body : null,
+            isEditing ? "Failed to update product." : "Failed to create product.",
+          ),
+        );
+      }
+
+      const savedStatus = toProductStatus((body as ApiProduct | null)?.status ?? newStatus);
+      setShowProductModal(false);
+      if (isEditing) {
+        const updatedId = editingProduct!.id;
+        setEditingProduct(null);
+        setProducts((prev) =>
+          savedStatus !== "active"
+            ? prev.filter((item) => item.id !== updatedId)
+            : prev.map((item) => (item.id === updatedId ? { ...item, ...(body as ApiProduct) } : item)),
+        );
+        setToast(
+          savedStatus === "active"
+            ? `Product "${trimmedName}" updated.`
+            : `Product "${trimmedName}" saved as ${savedStatus.replace("_", " ")}.`,
+        );
+      } else {
+        setToast(
+          savedStatus === "draft"
+            ? `Product "${trimmedName}" saved as draft.`
+            : `Product "${trimmedName}" published.`,
+        );
+      }
+      void fetchProducts();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to save product.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleConfirmArchive() {
+    if (!archivingProduct || archiving) return;
+    const target = archivingProduct;
+    setArchiving(true);
+    setArchiveError("");
+    try {
+      const res = await apiFetch(`/api/v1/products/${encodeURIComponent(target.id)}`, {
+        method: "DELETE",
       });
       const body = (await res.json().catch(() => null)) as { message?: string | string[] } | null;
       if (!res.ok) {
-        const msg = Array.isArray(body?.message) ? body.message.join(", ") : body?.message;
-        throw new Error(msg || "Failed to create product.");
+        if (res.status === 404) {
+          setProducts((prev) => prev.filter((item) => item.id !== target.id));
+          void fetchProducts();
+        }
+        throw new Error(formatMutationError(res.status, body, "Failed to archive product."));
       }
 
-      const createdStatus = newStatus;
-      setShowAddModal(false);
-      setNewName("");
-      setNewPrice("");
-      setNewCategoryId("");
-      setNewImageUrl("");
-      setNewDescription("");
-      setNewStatus("active");
-      setToast(
-        createdStatus === "draft"
-          ? `Product "${trimmedName}" saved as draft.`
-          : `Product "${trimmedName}" published.`,
-      );
+      setArchivingProduct(null);
+      setProducts((prev) => prev.filter((item) => item.id !== target.id));
+      setMeta((prev) => ({ ...prev, total: Math.max(0, prev.total - 1) }));
+      setToast(`Product "${target.name || target.title}" archived.`);
       void fetchProducts();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Failed to create product.");
+      setArchiveError(err instanceof Error ? err.message : "Failed to archive product.");
     } finally {
-      setCreating(false);
+      setArchiving(false);
     }
   }
 
@@ -396,19 +556,27 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
           </div>
           <div className="mpm-header-actions">
             {isMerchant && (
-              <button
-                type="button"
-                className="mpm-add-btn"
-                onClick={() => {
-                  setFormError("");
-                  setShowAddModal(true);
-                }}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-                <span>Add Product</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`mpm-filter-toggle ${effectiveMyShopOnly ? "is-active" : ""}`}
+                  aria-pressed={effectiveMyShopOnly}
+                  onClick={() => {
+                    setLoading(true);
+                    setMyShopOnly((prev) => !prev);
+                    setPage(1);
+                    setActiveCategory("All");
+                  }}
+                >
+                  <span>My Shop Only</span>
+                </button>
+                <button type="button" className="mpm-add-btn" onClick={openAddModal}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  <span>Add Product</span>
+                </button>
+              </>
             )}
             <span className="all-products-count" aria-live="polite">
               {loading
@@ -574,59 +742,86 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                   ? activeVariants.reduce((sum, variant) => sum + (variant.inventoryQuantity ?? 0), 0)
                   : null;
 
+              const isOwned = canManageProduct(product);
+
               return (
-                <Link
-                  className="all-products-card"
-                  href={`/products/${encodeURIComponent(product.slug || product.id)}`}
-                  key={product.id}
-                >
-                  <Image
-                    className="all-products-card-image"
-                    src={coverImage}
-                    alt={title}
-                    width={800}
-                    height={600}
-                    unoptimized
-                  />
-                  <div className="all-products-card-copy">
-                    <span className="all-products-card-category">{categoryName}</span>
-                    <h2>{title}</h2>
-                    <p className="all-products-seller">By {sellerName}</p>
-                    <div className="all-products-card-price">
-                      <strong>{formatPrice(product.basePrice, product.currency || "USD")}</strong>
-                      {totalStock !== null && (
-                        <span className="text-xs font-medium text-[#6b7280]">
-                          {totalStock > 0 ? `${totalStock} in stock` : "Out of stock"}
-                        </span>
-                      )}
+                <article className="all-products-card mpm-product-card" key={product.id}>
+                  <Link
+                    className="mpm-card-link"
+                    href={`/products/${encodeURIComponent(product.slug || product.id)}`}
+                  >
+                    <Image
+                      className="all-products-card-image"
+                      src={coverImage}
+                      alt={title}
+                      width={800}
+                      height={600}
+                      unoptimized
+                    />
+                    <div className="all-products-card-copy">
+                      <div className="mpm-card-meta-row">
+                        <span className="all-products-card-category">{categoryName}</span>
+                        {isOwned && <span className="mpm-own-badge">My Shop</span>}
+                      </div>
+                      <h2>{title}</h2>
+                      <p className="all-products-seller">By {sellerName}</p>
+                      <div className="all-products-card-price">
+                        <strong>{formatPrice(product.basePrice, product.currency || "USD")}</strong>
+                        {totalStock !== null && (
+                          <span className="text-xs font-medium text-[#6b7280]">
+                            {totalStock > 0 ? `${totalStock} in stock` : "Out of stock"}
+                          </span>
+                        )}
+                      </div>
+                      <p className="all-products-rating">
+                        {reviewCount > 0 ? (
+                          <>
+                            <svg
+                              width="13"
+                              height="13"
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              aria-hidden="true"
+                              style={{ display: "inline-block", verticalAlign: "-2px", marginRight: "3px" }}
+                            >
+                              <path d="M12 2.5 15 8.5l6.6.9-4.8 4.7 1.1 6.6L12 17.5 6.1 20.7l1.1-6.6-4.8-4.7 6.6-.9Z" />
+                            </svg>
+                            {rating} · {reviewCount}{" "}
+                            {reviewCount === 1 ? "review" : "reviews"}
+                          </>
+                        ) : (
+                          "No reviews yet"
+                        )}
+                      </p>
                     </div>
-                    <p className="all-products-rating">
-                      {reviewCount > 0 ? (
-                        <>
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="currentColor"
-                            aria-hidden="true"
-                            style={{ display: "inline-block", verticalAlign: "-2px", marginRight: "3px" }}
-                          >
-                            <path d="M12 2.5 15 8.5l6.6.9-4.8 4.7 1.1 6.6L12 17.5 6.1 20.7l1.1-6.6-4.8-4.7 6.6-.9Z" />
-                          </svg>
-                          {rating} · {reviewCount}{" "}
-                          {reviewCount === 1 ? "review" : "reviews"}
-                        </>
-                      ) : (
-                        "No reviews yet"
-                      )}
-                    </p>
-                  </div>
-                </Link>
+                  </Link>
+                  {isOwned && (
+                    <div className="mpm-card-actions">
+                      <button type="button" className="mpm-card-edit-btn" onClick={() => openEditModal(product)}>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="mpm-card-archive-btn"
+                        onClick={() => {
+                          setArchiveError("");
+                          setArchivingProduct(product);
+                        }}
+                      >
+                        Archive
+                      </button>
+                    </div>
+                  )}
+                </article>
               );
             })
           ) : (
             <p className="all-products-empty">
-              {error ? "Could not display products right now." : "No products match your search."}
+              {error
+                ? "Could not display products right now."
+                : effectiveMyShopOnly
+                  ? "No active products from your shop match this filter."
+                  : "No products match your search."}
             </p>
           )}
         </section>
@@ -666,12 +861,12 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
       </main>
       <Footer />
 
-      {showAddModal && (
+      {showProductModal && (
         <div
           className="mpm-backdrop"
           onMouseDown={(event) => {
-            if (!creating && event.target === event.currentTarget) {
-              setShowAddModal(false);
+            if (!saving && event.target === event.currentTarget) {
+              setShowProductModal(false);
             }
           }}
         >
@@ -682,13 +877,13 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
             aria-labelledby="mpm-title"
           >
             <header className="mpm-dialog-header">
-              <h2 id="mpm-title">Add New Product</h2>
+              <h2 id="mpm-title">{editingProduct ? "Edit Product" : "Add New Product"}</h2>
               <button
                 type="button"
                 className="mpm-close-btn"
                 aria-label="Close modal"
-                disabled={creating}
-                onClick={() => setShowAddModal(false)}
+                disabled={saving}
+                onClick={() => setShowProductModal(false)}
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M18 6 6 18M6 6l12 12" />
@@ -696,7 +891,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
               </button>
             </header>
 
-            <form className="mpm-form" onSubmit={handleCreateProduct}>
+            <form className="mpm-form" onSubmit={handleSaveProduct}>
               {formError && <div className="mpm-error" role="alert">{formError}</div>}
 
               <div className="mpm-field">
@@ -709,7 +904,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="e.g. Heavyweight Cotton Hoodie"
                   maxLength={160}
-                  disabled={creating}
+                  disabled={saving}
                   required
                 />
               </div>
@@ -726,7 +921,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                     placeholder="49.99"
                     min="0.01"
                     step="0.01"
-                    disabled={creating}
+                    disabled={saving}
                     required
                   />
                 </div>
@@ -736,11 +931,14 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                     id="mpm-status"
                     className="mpm-select"
                     value={newStatus}
-                    onChange={(e) => setNewStatus(e.target.value as "active" | "draft")}
-                    disabled={creating}
+                    onChange={(e) => setNewStatus(e.target.value as ProductStatusValue)}
+                    disabled={saving}
                   >
-                    <option value="active">Active (Visible in catalog)</option>
-                    <option value="draft">Draft</option>
+                    {(editingProduct ? PRODUCT_STATUS_OPTIONS : PRODUCT_STATUS_OPTIONS.slice(0, 2)).map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -753,7 +951,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                     className="mpm-select"
                     value={newCategoryId}
                     onChange={(e) => setNewCategoryId(e.target.value)}
-                    disabled={creating}
+                    disabled={saving}
                   >
                     <option value="">Uncategorized</option>
                     {availableCategories.map((cat) => (
@@ -766,15 +964,14 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
               )}
 
               <div className="mpm-field">
-                <label htmlFor="mpm-image" className="mpm-label">Image URL (optional)</label>
-                <input
+                <label htmlFor="mpm-image" className="mpm-label">Image URLs (one per line)</label>
+                <textarea
                   id="mpm-image"
-                  type="url"
-                  className="mpm-input"
-                  value={newImageUrl}
-                  onChange={(e) => setNewImageUrl(e.target.value)}
+                  className="mpm-textarea mpm-textarea-sm"
+                  value={newImagesText}
+                  onChange={(e) => setNewImagesText(e.target.value)}
                   placeholder="https://images.unsplash.com/..."
-                  disabled={creating}
+                  disabled={saving}
                 />
               </div>
 
@@ -784,7 +981,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                   <button
                     type="button"
                     className="mpm-ai-btn"
-                    disabled={!newName.trim() || draftingAi || creating}
+                    disabled={!newName.trim() || draftingAi || saving}
                     onClick={() => void handleDraftDescription()}
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -799,7 +996,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
                   placeholder="Describe materials, fit, and highlights..."
-                  disabled={creating}
+                  disabled={saving}
                   required
                 />
               </div>
@@ -808,20 +1005,78 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
                 <button
                   type="button"
                   className="mpm-btn-secondary"
-                  disabled={creating}
-                  onClick={() => setShowAddModal(false)}
+                  disabled={saving}
+                  onClick={() => setShowProductModal(false)}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   className="mpm-btn-primary"
-                  disabled={creating}
+                  disabled={saving}
                 >
-                  {creating ? "Publishing..." : "Publish Product"}
+                  {saving ? "Saving..." : editingProduct ? "Save Changes" : "Publish Product"}
                 </button>
               </div>
             </form>
+          </section>
+        </div>
+      )}
+
+      {archivingProduct && (
+        <div
+          className="mpm-backdrop"
+          onMouseDown={(event) => {
+            if (!archiving && event.target === event.currentTarget) {
+              setArchivingProduct(null);
+            }
+          }}
+        >
+          <section
+            className="mpm-dialog mpm-dialog-confirm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mpm-archive-title"
+          >
+            <header className="mpm-dialog-header">
+              <h2 id="mpm-archive-title">Archive Product?</h2>
+              <button
+                type="button"
+                className="mpm-close-btn"
+                aria-label="Close modal"
+                disabled={archiving}
+                onClick={() => setArchivingProduct(null)}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </header>
+            <div className="mpm-confirm-body">
+              {archiveError && <div className="mpm-error" role="alert">{archiveError}</div>}
+              <p className="mpm-confirm-copy">
+                Archive <strong>{archivingProduct.name || archivingProduct.title}</strong>? This
+                removes it from the active catalog.
+              </p>
+              <div className="mpm-actions">
+                <button
+                  type="button"
+                  className="mpm-btn-secondary"
+                  disabled={archiving}
+                  onClick={() => setArchivingProduct(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="mpm-btn-danger"
+                  disabled={archiving}
+                  onClick={() => void handleConfirmArchive()}
+                >
+                  {archiving ? "Archiving..." : "Archive Product"}
+                </button>
+              </div>
+            </div>
           </section>
         </div>
       )}

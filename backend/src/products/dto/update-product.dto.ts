@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsEnum,
@@ -10,6 +10,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 import { ItemCondition, ProductStatus } from '../../generated/prisma/enums.js';
 
@@ -26,7 +27,8 @@ export class UpdateProductDto {
   description?: string;
 
   @IsOptional()
-  @Type(() => Number)
+  @Transform(({ value }) => (value === null || value === '' ? null : Number(value)))
+  @ValidateIf((_, value) => value !== null)
   @IsInt()
   @Min(1)
   categoryId?: number | null;

@@ -5,6 +5,32 @@
   flex-wrap: wrap;
 }
 
+.mpm-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.55rem 0.95rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.75rem;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mpm-filter-toggle:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.mpm-filter-toggle.is-active {
+  border-color: #ea580c;
+  background: #fff7ed;
+  color: #c2410c;
+}
+
 .mpm-add-btn {
   display: inline-flex;
   align-items: center;
@@ -57,13 +83,26 @@
 
 .mpm-dialog {
   width: min(32rem, 100%);
-  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-x: hidden;
   overflow-y: auto;
   border-radius: 1.15rem;
   border: 1px solid #e2e8f0;
   background: #ffffff;
+  color: #0f172a;
   padding: 1.35rem;
   box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.28);
+  box-sizing: border-box;
+}
+
+.mpm-dialog *,
+.mpm-dialog *::before,
+.mpm-dialog *::after {
+  box-sizing: border-box;
+}
+
+.mpm-dialog.mpm-dialog-confirm {
+  width: min(26rem, 100%);
 }
 
 .mpm-dialog-header {
@@ -100,10 +139,12 @@
   color: #0f172a;
 }
 
-.mpm-form {
+.mpm-dialog form.mpm-form {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+  margin: 0;
+  padding: 0;
 }
 
 .mpm-error {
@@ -140,13 +181,14 @@
   gap: 0.5rem;
 }
 
-.mpm-label {
+.mpm-dialog label.mpm-label {
   font-size: 0.8rem;
   font-weight: 600;
   color: #334155;
+  margin: 0;
 }
 
-.mpm-ai-btn {
+.mpm-dialog button.mpm-ai-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
@@ -155,79 +197,335 @@
   border-radius: 0.55rem;
   background: #eef2ff;
   color: #3730a3;
+  font-family: inherit;
   font-size: 0.74rem;
   font-weight: 600;
+  line-height: 1.2;
   cursor: pointer;
 }
 
-.mpm-ai-btn:hover:not(:disabled) {
+.mpm-dialog button.mpm-ai-btn:hover:not(:disabled) {
   background: #e0e7ff;
 }
 
-.mpm-ai-btn:disabled {
+.mpm-dialog button.mpm-ai-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.mpm-input,
-.mpm-textarea,
-.mpm-select {
+.mpm-dialog input.mpm-input,
+.mpm-dialog textarea.mpm-textarea,
+.mpm-dialog select.mpm-select {
   width: 100%;
+  margin: 0;
   padding: 0.65rem 0.85rem;
   border: 1px solid #cbd5e1;
   border-radius: 0.75rem;
-  background: #f8fafc;
+  background-color: #f8fafc;
+  font-family: inherit;
   font-size: 0.86rem;
   color: #0f172a;
   outline: none;
+  box-shadow: none;
 }
 
-.mpm-input:focus,
-.mpm-textarea:focus,
-.mpm-select:focus {
+.mpm-dialog input.mpm-input:focus,
+.mpm-dialog textarea.mpm-textarea:focus,
+.mpm-dialog select.mpm-select:focus {
   border-color: #4f46e5;
-  background: #ffffff;
+  background-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.14);
 }
 
-.mpm-textarea {
+.mpm-dialog textarea.mpm-textarea {
   resize: vertical;
   min-height: 5.5rem;
 }
 
-.mpm-actions {
+.mpm-dialog textarea.mpm-textarea-sm {
+  min-height: 4rem;
+}
+
+.mpm-dialog .mpm-actions {
   display: flex;
   justify-content: flex-end;
   gap: 0.6rem;
   margin-top: 0.4rem;
 }
 
-.mpm-btn-secondary {
-  padding: 0.65rem 1.05rem;
-  border: 1px solid #cbd5e1;
+.mpm-dialog button.mpm-btn-secondary,
+.mpm-dialog button.mpm-btn-primary,
+.mpm-dialog button.mpm-btn-danger {
+  min-height: 42px;
+  padding: 0.62rem 1.1rem;
   border-radius: 0.75rem;
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mpm-dialog button.mpm-btn-secondary {
+  border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #334155;
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
 }
 
-.mpm-btn-primary {
-  padding: 0.65rem 1.15rem;
+.mpm-dialog button.mpm-btn-primary {
   border: none;
-  border-radius: 0.75rem;
   background: #4f46e5;
   color: #ffffff;
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
 }
 
-.mpm-btn-primary:hover:not(:disabled) {
+.mpm-dialog button.mpm-btn-primary:hover:not(:disabled) {
   background: #4338ca;
 }
 
-.mpm-btn-primary:disabled {
+.mpm-dialog button.mpm-btn-danger {
+  border: none;
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.mpm-dialog button.mpm-btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.mpm-dialog button.mpm-btn-secondary:disabled,
+.mpm-dialog button.mpm-btn-primary:disabled,
+.mpm-dialog button.mpm-btn-danger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.mpm-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.mpm-confirm-copy {
+  margin: 0;
+  color: #475569;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.mpm-product-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.mpm-card-link {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  color: inherit;
+  text-decoration: none;
+}
+
+.mpm-card-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mpm-own-badge {
+  padding: 0.14rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid #fed7aa;
+  background: #fff7ed;
+  color: #c2410c;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.mpm-card-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  padding: 0.65rem 0.9rem 0.85rem;
+  border-top: 1px solid #f1f5f9;
+  background: #fafafa;
+}
+
+.mpm-card-edit-btn,
+.mpm-card-archive-btn {
+  min-height: 36px;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.55rem;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mpm-card-edit-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.mpm-card-edit-btn:hover {
+  background: #f1f5f9;
+}
+
+.mpm-card-archive-btn {
+  border: 1px solid #fecaca;
+  background: #ffffff;
+  color: #b91c1c;
+}
+
+.mpm-card-archive-btn:hover {
+  background: #fef2f2;
+}
+
+.mpm-detail-owner-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.85rem 1rem;
+  margin-bottom: 1rem;
+  border-radius: 0.85rem;
+  border: 1px solid #fed7aa;
+  background: #fff7ed;
+}
+
+.mpm-detail-owner-meta,
+.mpm-detail-owner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.mpm-status-pill {
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.mpm-status-pill.is-active {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.mpm-status-pill.is-draft {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.mpm-status-pill.is-out_of_stock {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.mpm-status-pill.is-archived {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.mpm-detail-owner-text {
+  color: #9a3412;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.mpm-btn-edit,
+.mpm-btn-archive {
+  min-height: 40px;
+  padding: 0.48rem 0.9rem;
+  border-radius: 0.65rem;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mpm-btn-edit {
+  border: 1px solid #0f172a;
+  background: #0f172a;
+  color: #ffffff;
+}
+
+.mpm-btn-edit:hover {
+  background: #1e293b;
+}
+
+.mpm-btn-archive {
+  border: 1px solid #fca5a5;
+  background: #ffffff;
+  color: #b91c1c;
+}
+
+.mpm-btn-archive:hover {
+  background: #fef2f2;
+}
+
+.mpm-detail-panel-link {
+  margin-left: auto;
+  color: #c2410c;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+@media (max-width: 520px) {
+  .mpm-backdrop {
+    padding: 0.75rem;
+  }
+
+  .mpm-dialog {
+    padding: 1rem;
+    max-height: calc(100dvh - 1.5rem);
+  }
+
+  .mpm-card-edit-btn,
+  .mpm-card-archive-btn,
+  .mpm-btn-edit,
+  .mpm-btn-archive {
+    min-height: 44px;
+  }
+
+  .mpm-btn-edit,
+  .mpm-btn-archive {
+    flex: 1 1 calc(50% - 0.3rem);
+  }
+
+  .mpm-detail-panel-link {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .mpm-toast {
+    left: 0.85rem;
+    right: 0.85rem;
+    bottom: 4.75rem;
+  }
+}
+
+@media (max-width: 420px) {
+  .mpm-header-actions {
+    width: 100%;
+  }
+
+  .mpm-filter-toggle,
+  .mpm-add-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .mpm-dialog .mpm-actions {
+    flex-direction: column-reverse;
+  }
+
+  .mpm-dialog button.mpm-btn-secondary,
+  .mpm-dialog button.mpm-btn-primary,
+  .mpm-dialog button.mpm-btn-danger {
+    width: 100%;
+    min-height: 44px;
+  }
 }
