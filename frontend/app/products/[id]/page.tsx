@@ -6,9 +6,40 @@ import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } f
 import Footer from "../../components/Footer";
 import { useAuth } from "../../context/AuthContext";
 import { useCart } from "../../context/CartContext";
-import { apiFetch, createConversation, sendConversationMessage } from "../../lib/api";
+import {
+  aiBotSellerAssist,
+  apiFetch,
+  createConversation,
+  fetchMerchantDashboard,
+  sendConversationMessage,
+} from "../../lib/api";
 import { Icon } from "./ProductDetailIcons";
 import type { ProductInfoTab } from "./productTypes";
+import "../merchant-product-modal.css";
+
+type ProductStatusValue = "active" | "draft" | "out_of_stock" | "archived";
+
+const PRODUCT_STATUS_OPTIONS: { value: ProductStatusValue; label: string }[] = [
+  { value: "active", label: "Active (Visible in catalog)" },
+  { value: "draft", label: "Draft" },
+  { value: "out_of_stock", label: "Out of stock" },
+  { value: "archived", label: "Archived" },
+];
+
+function toProductStatus(status?: string | null): ProductStatusValue {
+  if (status === "active" || status === "draft" || status === "out_of_stock" || status === "archived") {
+    return status;
+  }
+  return "active";
+}
+
+function formatMutationError(status: number, body: { message?: string | string[] } | null, fallback: string) {
+  if (status === 401) return "Session expired. Please sign in again.";
+  if (status === 403) return "You do not have permission to manage this product.";
+  if (status === 404) return "Product not found or already removed.";
+  const msg = Array.isArray(body?.message) ? body.message.join(", ") : body?.message;
+  return msg || fallback;
+}
 
 const infoTabs: ProductInfoTab[] = ["Overview", "Specifications", "Reviews", "Shipping"];
 const FALLBACK_IMAGE =
@@ -126,7 +157,7 @@ function ProductDetailRoute() {
 
 function ProductDetailView({ productId }: { productId: string }) {
   const router = useRouter();
-  const { status: authStatus, user } = useAuth();
+  const { status: authStatus, activeRole, user } = useAuth();
   const { addCartItem } = useCart();
 
   const [product, setProduct] = useState<ApiProductDetail | null>(null);
@@ -147,14 +178,34 @@ function ProductDetailView({ productId }: { productId: string }) {
   const [toast, setToast] = useState("");
   const [isWishlisted, setIsWishlisted] = useState(false);
 
+  const [merchantCategories, setMerchantCategories] = useState<Array<{ id: number; name: string }>>([]);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editForm, setEditForm] = useState({
+    name: "",
+    price: "",
+    categoryId: "",
+    status: "active" as ProductStatusValue,
+    imagesText: "",
+    description: "",
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [draftingAi, setDraftingAi] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
+
   const [reloadNonce, setReloadNonce] = useState(0);
+  const isMerchant = authStatus === "authenticated" && activeRole === "merchant";
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadProduct() {
       try {
-        const res = await apiFetch(`/api/v1/products/${encodeURIComponent(productId)}`);
+        const res = await apiFetch(`/api/v1/products/${encodeURIComponent(productId)}`, {
+          cache: "no-store",
+        });
         const payload = (await res.json().catch(() => null)) as
           | ApiProductDetail
           | { message?: string | string[] }
@@ -219,13 +270,43 @@ function ProductDetailView({ productId }: { productId: string }) {
   }, [toast]);
 
   useEffect(() => {
-    if (!offerOpen) return;
+    if (!offerOpen && !editOpen && !archiveOpen) return;
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") setOfferOpen(false);
+      if (event.key !== "Escape") return;
+      if (archiveOpen && !archiving) setArchiveOpen(false);
+      else if (editOpen && !savingEdit) setEditOpen(false);
+      else if (offerOpen) setOfferOpen(false);
     }
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [offerOpen]);
+  }, [offerOpen, editOpen, savingEdit, archiveOpen, archiving]);
+
+  useEffect(() => {
+    if (!isMerchant) return;
+    let cancelled = false;
+    void fetchMerchantDashboard()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.categories)) {
+          setMerchantCategories(res.categories.map((c) => ({ id: c.id, name: c.name })));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isMerchant]);
+
+  const productCategory = product?.category ?? null;
+  const availableCategories = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const cat of merchantCategories) map.set(cat.id, cat.name);
+    if (productCategory?.id && productCategory.name) {
+      map.set(productCategory.id, productCategory.name);
+    }
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [merchantCategories, productCategory]);
 
   const activeVariants = useMemo(
     () => (product?.variants ?? []).filter((variant) => variant.isActive !== false),
@@ -372,6 +453,141 @@ function ProductDetailView({ productId }: { productId: string }) {
     }
   }
 
+  function openEditModal() {
+    if (!product) return;
+    setEditForm({
+      name: product.name || product.title || "",
+      price: String(Number(product.basePrice ?? 0)),
+      categoryId: product.category?.id ? String(product.category.id) : "",
+      status: toProductStatus(product.status),
+      imagesText: (product.images ?? []).map((img) => img.imageUrl).filter(Boolean).join("\n"),
+      description: product.description ?? "",
+    });
+    setEditError("");
+    setEditOpen(true);
+  }
+
+  async function handleDraftDescription() {
+    if (!editForm.name.trim() || draftingAi || savingEdit) return;
+    setDraftingAi(true);
+    setEditError("");
+    try {
+      const res = await aiBotSellerAssist({
+        mode: "product_description",
+        productTitle: editForm.name.trim(),
+        prompt:
+          editForm.description.trim() ||
+          `Create a concise marketplace description for ${editForm.name.trim()}.`,
+      });
+      setEditForm((prev) => ({ ...prev, description: res.draft }));
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "Failed to draft description.");
+    } finally {
+      setDraftingAi(false);
+    }
+  }
+
+  async function handleUpdateProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!product || savingEdit) return;
+
+    const trimmedName = editForm.name.trim();
+    const trimmedDescription = editForm.description.trim();
+    const parsedPrice = Number(editForm.price);
+    if (!trimmedName || !trimmedDescription) {
+      setEditError("Product name and description are required.");
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0.01 || parsedPrice > 99999999.99) {
+      setEditError("Enter a valid price greater than 0.");
+      return;
+    }
+
+    const imageUrls = editForm.imagesText.split(/\n|,/).map((s) => s.trim()).filter(Boolean);
+    if (imageUrls.some((u) => !/^https?:\/\//i.test(u) && !u.startsWith("/"))) {
+      setEditError("Image URLs must start with http://, https://, or /.");
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        description: trimmedDescription,
+        basePrice: Math.round(parsedPrice * 100) / 100,
+        status: editForm.status,
+        images: imageUrls,
+        ...(editForm.categoryId ? { categoryId: Number(editForm.categoryId) } : {}),
+      };
+      const res = await apiFetch(`/api/v1/products/${encodeURIComponent(product.id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      const body = (await res.json().catch(() => null)) as ApiProductDetail | { message?: string | string[] } | null;
+
+      if (!res.ok) {
+        throw new Error(
+          formatMutationError(
+            res.status,
+            body && "message" in body ? body : null,
+            "Failed to update product.",
+          ),
+        );
+      }
+
+      const updated = body as ApiProductDetail;
+      const nextStatus = toProductStatus(updated?.status ?? editForm.status);
+      setEditOpen(false);
+      if (nextStatus === "archived") {
+        router.replace("/products");
+        return;
+      }
+
+      setProduct(updated);
+      setActiveImage(0);
+      if (
+        nextStatus === "active" &&
+        updated.slug &&
+        productId !== updated.id &&
+        productId !== updated.slug &&
+        typeof window !== "undefined"
+      ) {
+        window.history.replaceState(null, "", `/products/${encodeURIComponent(updated.slug)}`);
+      }
+      setToast(
+        nextStatus === "active"
+          ? `Product "${updated.name || updated.title}" updated.`
+          : `Saved as ${nextStatus.replace("_", " ")}. Manage hidden items in Merchant Panel.`,
+      );
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "Failed to update product.");
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleConfirmArchive() {
+    if (!product || archiving) return;
+    setArchiving(true);
+    setArchiveError("");
+    try {
+      const res = await apiFetch(`/api/v1/products/${encodeURIComponent(product.id)}`, {
+        method: "DELETE",
+      });
+      const body = (await res.json().catch(() => null)) as { message?: string | string[] } | null;
+      if (!res.ok) {
+        throw new Error(formatMutationError(res.status, body, "Failed to archive product."));
+      }
+      setArchiveOpen(false);
+      router.replace("/products");
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : "Failed to archive product.");
+    } finally {
+      setArchiving(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="detail-page-shell feed-page-body min-h-screen flex flex-col">
@@ -428,6 +644,7 @@ function ProductDetailView({ productId }: { productId: string }) {
   const sellerOwnerId = product.shop?.ownerId ?? null;
   const sellerUsername = product.shop?.owner?.username ?? null;
   const isOwnShop = Boolean(user?.id && sellerOwnerId && user.id === sellerOwnerId);
+  const canManageProduct = Boolean(isMerchant && isOwnShop);
   const sellerRating = Number(product.shop?.ratingAvg ?? 5).toFixed(1);
   const reviewCount = product.shop?.reviewCount ?? 0;
   const conditionLabel = formatCondition(product.condition);
@@ -714,7 +931,34 @@ function ProductDetailView({ productId }: { productId: string }) {
                 </div>
               )}
 
-              {isOwnShop && (
+              {canManageProduct ? (
+                <div className="mpm-detail-owner-bar" role="region" aria-label="Merchant product controls">
+                  <div className="mpm-detail-owner-meta">
+                    <span className={`mpm-status-pill is-${toProductStatus(product.status)}`}>
+                      {toProductStatus(product.status).replace("_", " ")}
+                    </span>
+                    <span className="mpm-detail-owner-text">Your shop product</span>
+                  </div>
+                  <div className="mpm-detail-owner-actions">
+                    <button type="button" className="mpm-btn-edit" onClick={openEditModal}>
+                      Edit Product
+                    </button>
+                    <button
+                      type="button"
+                      className="mpm-btn-archive"
+                      onClick={() => {
+                        setArchiveError("");
+                        setArchiveOpen(true);
+                      }}
+                    >
+                      Archive Product
+                    </button>
+                    <Link href="/merchant?tab=products" className="mpm-detail-panel-link">
+                      Merchant Panel
+                    </Link>
+                  </div>
+                </div>
+              ) : isOwnShop ? (
                 <div
                   role="status"
                   style={{
@@ -746,7 +990,7 @@ function ProductDetailView({ productId }: { productId: string }) {
                     Buka Merchant Panel
                   </Link>
                 </div>
-              )}
+              ) : null}
 
               <div className="product-cta-group">
                 <button
@@ -1034,6 +1278,201 @@ function ProductDetailView({ productId }: { productId: string }) {
                 Maybe later
               </button>
             </form>
+          </section>
+        </div>
+      )}
+
+      {editOpen && (
+        <div
+          className="mpm-backdrop"
+          onMouseDown={(event) => {
+            if (!savingEdit && event.target === event.currentTarget) setEditOpen(false);
+          }}
+        >
+          <section className="mpm-dialog" role="dialog" aria-modal="true" aria-labelledby="mpm-edit-title">
+            <header className="mpm-dialog-header">
+              <h2 id="mpm-edit-title">Edit Product</h2>
+              <button
+                type="button"
+                className="mpm-close-btn"
+                aria-label="Close modal"
+                disabled={savingEdit}
+                onClick={() => setEditOpen(false)}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </header>
+
+            <form className="mpm-form" onSubmit={handleUpdateProduct}>
+              {editError && <div className="mpm-error" role="alert">{editError}</div>}
+
+              <div className="mpm-field">
+                <label htmlFor="mpm-detail-name" className="mpm-label">Product Name</label>
+                <input
+                  id="mpm-detail-name"
+                  type="text"
+                  className="mpm-input"
+                  value={editForm.name}
+                  onChange={(e) => setEditForm((p) => ({ ...p, name: e.target.value }))}
+                  maxLength={160}
+                  disabled={savingEdit}
+                  required
+                />
+              </div>
+
+              <div className="mpm-field-row">
+                <div className="mpm-field">
+                  <label htmlFor="mpm-detail-price" className="mpm-label">Base Price ({currency})</label>
+                  <input
+                    id="mpm-detail-price"
+                    type="number"
+                    className="mpm-input"
+                    value={editForm.price}
+                    onChange={(e) => setEditForm((p) => ({ ...p, price: e.target.value }))}
+                    min="0.01"
+                    step="0.01"
+                    disabled={savingEdit}
+                    required
+                  />
+                </div>
+                <div className="mpm-field">
+                  <label htmlFor="mpm-detail-status" className="mpm-label">Status</label>
+                  <select
+                    id="mpm-detail-status"
+                    className="mpm-select"
+                    value={editForm.status}
+                    onChange={(e) =>
+                      setEditForm((p) => ({ ...p, status: e.target.value as ProductStatusValue }))
+                    }
+                    disabled={savingEdit}
+                  >
+                    {PRODUCT_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {availableCategories.length > 0 && (
+                <div className="mpm-field">
+                  <label htmlFor="mpm-detail-category" className="mpm-label">Category</label>
+                  <select
+                    id="mpm-detail-category"
+                    className="mpm-select"
+                    value={editForm.categoryId}
+                    onChange={(e) => setEditForm((p) => ({ ...p, categoryId: e.target.value }))}
+                    disabled={savingEdit}
+                  >
+                    <option value="">Uncategorized</option>
+                    {availableCategories.map((cat) => (
+                      <option key={cat.id} value={String(cat.id)}>{cat.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="mpm-field">
+                <label htmlFor="mpm-detail-images" className="mpm-label">Image URLs (one per line)</label>
+                <textarea
+                  id="mpm-detail-images"
+                  className="mpm-textarea mpm-textarea-sm"
+                  value={editForm.imagesText}
+                  onChange={(e) => setEditForm((p) => ({ ...p, imagesText: e.target.value }))}
+                  placeholder="https://images.unsplash.com/..."
+                  disabled={savingEdit}
+                />
+              </div>
+
+              <div className="mpm-field">
+                <div className="mpm-label-row">
+                  <label htmlFor="mpm-detail-desc" className="mpm-label">Description</label>
+                  <button
+                    type="button"
+                    className="mpm-ai-btn"
+                    disabled={!editForm.name.trim() || draftingAi || savingEdit}
+                    onClick={() => void handleDraftDescription()}
+                  >
+                    {draftingAi ? "Drafting..." : "Draft with AI"}
+                  </button>
+                </div>
+                <textarea
+                  id="mpm-detail-desc"
+                  className="mpm-textarea"
+                  value={editForm.description}
+                  onChange={(e) => setEditForm((p) => ({ ...p, description: e.target.value }))}
+                  disabled={savingEdit}
+                  required
+                />
+              </div>
+
+              <div className="mpm-actions">
+                <button
+                  type="button"
+                  className="mpm-btn-secondary"
+                  disabled={savingEdit}
+                  onClick={() => setEditOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="mpm-btn-primary" disabled={savingEdit}>
+                  {savingEdit ? "Saving..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {archiveOpen && (
+        <div
+          className="mpm-backdrop"
+          onMouseDown={(event) => {
+            if (!archiving && event.target === event.currentTarget) setArchiveOpen(false);
+          }}
+        >
+          <section
+            className="mpm-dialog mpm-dialog-confirm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mpm-archive-title"
+          >
+            <header className="mpm-dialog-header">
+              <h2 id="mpm-archive-title">Archive Product?</h2>
+              <button
+                type="button"
+                className="mpm-close-btn"
+                aria-label="Close modal"
+                disabled={archiving}
+                onClick={() => setArchiveOpen(false)}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </header>
+            <div className="mpm-confirm-body">
+              {archiveError && <div className="mpm-error" role="alert">{archiveError}</div>}
+              <p className="mpm-confirm-copy">
+                Archive <strong>{productTitle}</strong>? It will be removed from the active catalog
+                and you will be redirected to the products page.
+              </p>
+              <div className="mpm-actions">
+                <button
+                  type="button"
+                  className="mpm-btn-secondary"
+                  disabled={archiving}
+                  onClick={() => setArchiveOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="mpm-btn-danger"
+                  disabled={archiving}
+                  onClick={() => void handleConfirmArchive()}
+                >
+                  {archiving ? "Archiving..." : "Archive Product"}
+                </button>
+              </div>
+            </div>
           </section>
         </div>
       )}
