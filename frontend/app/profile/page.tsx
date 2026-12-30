@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Suspense,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -28,6 +29,7 @@ import {
   updateMyProfile,
   type UserProfileDto,
 } from "../lib/api";
+import FollowListModal, { type FollowModalTab } from "./FollowListModal";
 import "./profile-settings.css";
 
 const FALLBACK_AVATAR = "/images/avatar.jpg";
@@ -81,8 +83,26 @@ function ProfilePageInner() {
   const [editError, setEditError] = useState("");
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [savedPostsCount, setSavedPostsCount] = useState(0);
+  const [followModalTab, setFollowModalTab] = useState<FollowModalTab | null>(
+    null,
+  );
 
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const closeFollowModal = useCallback(() => {
+    setFollowModalTab(null);
+  }, []);
+
+  const handleFollowingDelta = useCallback((delta: 1 | -1) => {
+    setProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            followingCount: Math.max(0, prev.followingCount + delta),
+          }
+        : prev,
+    );
+  }, []);
 
   useEffect(() => {
     if (!feedback) return;
@@ -144,6 +164,7 @@ function ProfilePageInner() {
         }
         if (cancelled) return;
         setProfile(data);
+        setFollowModalTab(null);
         setEditDisplayName(data.displayName || "");
         setEditBio(data.bio || "");
         setEditAvatarUrl(data.avatarUrl || "");
@@ -575,21 +596,33 @@ function ProfilePageInner() {
               className="creator-stats-card"
               aria-label="Creator Statistics"
             >
-              <div className="stat-box">
+              <button
+                type="button"
+                className="stat-box stat-box-btn"
+                onClick={() => setFollowModalTab("followers")}
+                aria-haspopup="dialog"
+                aria-label={`Lihat ${profile.followersCount} followers`}
+              >
                 <div className="stat-content">
                   <span className="stat-number">{profile.followersCount}</span>
                   <span className="stat-label">followers</span>
                 </div>
-              </div>
+              </button>
 
               <div className="stat-divider" aria-hidden="true" />
 
-              <div className="stat-box">
+              <button
+                type="button"
+                className="stat-box stat-box-btn"
+                onClick={() => setFollowModalTab("following")}
+                aria-haspopup="dialog"
+                aria-label={`Lihat ${profile.followingCount} following`}
+              >
                 <div className="stat-content">
                   <span className="stat-number">{profile.followingCount}</span>
                   <span className="stat-label">following</span>
                 </div>
-              </div>
+              </button>
 
               <div className="stat-divider" aria-hidden="true" />
 
@@ -1119,6 +1152,24 @@ function ProfilePageInner() {
           </section>
         )}
       </main>
+
+      {followModalTab !== null ? (
+        <FollowListModal
+          key={profile.id}
+          userId={profile.id}
+          username={profile.username}
+          displayName={profile.displayName}
+          initialTab={followModalTab}
+          followersCount={profile.followersCount}
+          followingCount={profile.followingCount}
+          isOwnProfile={isOwnProfile}
+          isAuthenticated={authStatus === "authenticated"}
+          currentUserId={user?.id ?? null}
+          onClose={closeFollowModal}
+          onFollowingDelta={handleFollowingDelta}
+          onFeedback={setFeedback}
+        />
+      ) : null}
 
       <Footer />
     </div>
