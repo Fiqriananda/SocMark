@@ -483,6 +483,13 @@
     max-height: calc(100dvh - 1.5rem);
   }
 
+  .mpm-card-edit-btn,
+  .mpm-card-archive-btn,
+  .mpm-btn-edit,
+  .mpm-btn-archive {
+    min-height: 44px;
+  }
+
   .mpm-btn-edit,
   .mpm-btn-archive {
     flex: 1 1 calc(50% - 0.3rem);

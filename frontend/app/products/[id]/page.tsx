@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Footer from "../../components/Footer";
 import { useAuth } from "../../context/AuthContext";
 import { useCart } from "../../context/CartContext";
@@ -179,6 +179,7 @@ function ProductDetailView({ productId }: { productId: string }) {
   const [isWishlisted, setIsWishlisted] = useState(false);
 
   const [merchantCategories, setMerchantCategories] = useState<Array<{ id: number; name: string }>>([]);
+  const categoriesLoadedRef = useRef(false);
   const [editOpen, setEditOpen] = useState(false);
   const [editForm, setEditForm] = useState({
     name: "",
@@ -197,6 +198,20 @@ function ProductDetailView({ productId }: { productId: string }) {
 
   const [reloadNonce, setReloadNonce] = useState(0);
   const isMerchant = authStatus === "authenticated" && activeRole === "merchant";
+
+  const loadMerchantCategories = useCallback(() => {
+    if (!isMerchant || categoriesLoadedRef.current) return;
+    categoriesLoadedRef.current = true;
+    void fetchMerchantDashboard()
+      .then((res) => {
+        if (Array.isArray(res.categories)) {
+          setMerchantCategories(res.categories.map((c) => ({ id: c.id, name: c.name })));
+        }
+      })
+      .catch(() => {
+        categoriesLoadedRef.current = false;
+      });
+  }, [isMerchant]);
 
   useEffect(() => {
     let cancelled = false;
@@ -269,8 +284,12 @@ function ProductDetailView({ productId }: { productId: string }) {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const isAnyModalOpen = offerOpen || editOpen || archiveOpen;
+
   useEffect(() => {
-    if (!offerOpen && !editOpen && !archiveOpen) return;
+    if (!isAnyModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       if (archiveOpen && !archiving) setArchiveOpen(false);
@@ -278,23 +297,11 @@ function ProductDetailView({ productId }: { productId: string }) {
       else if (offerOpen) setOfferOpen(false);
     }
     window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [offerOpen, editOpen, savingEdit, archiveOpen, archiving]);
-
-  useEffect(() => {
-    if (!isMerchant) return;
-    let cancelled = false;
-    void fetchMerchantDashboard()
-      .then((res) => {
-        if (!cancelled && Array.isArray(res.categories)) {
-          setMerchantCategories(res.categories.map((c) => ({ id: c.id, name: c.name })));
-        }
-      })
-      .catch(() => undefined);
     return () => {
-      cancelled = true;
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [isMerchant]);
+  }, [isAnyModalOpen, offerOpen, editOpen, savingEdit, archiveOpen, archiving]);
 
   const productCategory = product?.category ?? null;
   const availableCategories = useMemo(() => {
@@ -455,6 +462,7 @@ function ProductDetailView({ productId }: { productId: string }) {
 
   function openEditModal() {
     if (!product) return;
+    loadMerchantCategories();
     setEditForm({
       name: product.name || product.title || "",
       price: String(Number(product.basePrice ?? 0)),
@@ -503,7 +511,7 @@ function ProductDetailView({ productId }: { productId: string }) {
       return;
     }
 
-    const imageUrls = editForm.imagesText.split(/\n|,/).map((s) => s.trim()).filter(Boolean);
+    const imageUrls = editForm.imagesText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     if (imageUrls.some((u) => !/^https?:\/\//i.test(u) && !u.startsWith("/"))) {
       setEditError("Image URLs must start with http://, https://, or /.");
       return;
@@ -518,7 +526,7 @@ function ProductDetailView({ productId }: { productId: string }) {
         basePrice: Math.round(parsedPrice * 100) / 100,
         status: editForm.status,
         images: imageUrls,
-        ...(editForm.categoryId ? { categoryId: Number(editForm.categoryId) } : {}),
+        categoryId: editForm.categoryId ? Number(editForm.categoryId) : null,
       };
       const res = await apiFetch(`/api/v1/products/${encodeURIComponent(product.id)}`, {
         method: "PUT",

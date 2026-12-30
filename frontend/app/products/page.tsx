@@ -27,7 +27,7 @@ function toProductStatus(status?: string | null): ProductStatusValue {
 }
 
 function parseImageUrls(raw: string): { urls: string[]; invalid: string | null } {
-  const urls = raw.split(/\n|,/).map((s) => s.trim()).filter(Boolean);
+  const urls = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const invalid = urls.find((u) => !/^https?:\/\//i.test(u) && !u.startsWith("/")) ?? null;
   return { urls, invalid };
 }
@@ -132,6 +132,21 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
   const [error, setError] = useState("");
   const [myShopOnly, setMyShopOnly] = useState(false);
   const [merchantCategories, setMerchantCategories] = useState<Array<{ id: number; name: string }>>([]);
+  const categoriesLoadedRef = useRef(false);
+
+  const loadMerchantCategories = useCallback(() => {
+    if (!isMerchant || categoriesLoadedRef.current) return;
+    categoriesLoadedRef.current = true;
+    void fetchMerchantDashboard()
+      .then((res) => {
+        if (Array.isArray(res.categories)) {
+          setMerchantCategories(res.categories.map((c) => ({ id: c.id, name: c.name })));
+        }
+      })
+      .catch(() => {
+        categoriesLoadedRef.current = false;
+      });
+  }, [isMerchant]);
 
   const [showProductModal, setShowProductModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState<ApiProduct | null>(null);
@@ -162,31 +177,23 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
   const [debouncedSearch, setDebouncedSearch] = useState(initialQuery.trim());
   const [sortOrder, setSortOrder] = useState<SortOrder>("latest");
 
+  const isModalOpen = showProductModal || Boolean(archivingProduct);
+
   useEffect(() => {
-    if (!showProductModal && !archivingProduct) return;
+    if (!isModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (archivingProduct && !archiving) setArchivingProduct(null);
       else if (showProductModal && !saving) setShowProductModal(false);
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showProductModal, saving, archivingProduct, archiving]);
-
-  useEffect(() => {
-    if (!isMerchant) return;
-    let cancelled = false;
-    void fetchMerchantDashboard()
-      .then((res) => {
-        if (!cancelled && Array.isArray(res.categories)) {
-          setMerchantCategories(res.categories.map((c) => ({ id: c.id, name: c.name })));
-        }
-      })
-      .catch(() => undefined);
     return () => {
-      cancelled = true;
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [isMerchant]);
+  }, [isModalOpen, showProductModal, saving, archivingProduct, archiving]);
   const [isSortOpen, setIsSortOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const sortContainerRef = useRef<HTMLDivElement>(null);
@@ -226,12 +233,15 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
     async function loadProducts() {
       try {
         const params = new URLSearchParams({
-          page: effectiveMyShopOnly ? "1" : String(page),
-          limit: effectiveMyShopOnly ? "100" : "12",
+          page: String(page),
+          limit: "12",
           sort: sortOrder,
         });
         if (debouncedSearch) {
           params.set("search", debouncedSearch);
+        }
+        if (effectiveMyShopOnly && currentUserId) {
+          params.set("ownerId", currentUserId);
         }
 
         const res = await apiFetch(`/api/v1/products?${params.toString()}`, { cache: "no-store" });
@@ -277,7 +287,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
     return () => {
       cancelled = true;
     };
-  }, [page, sortOrder, debouncedSearch, reloadNonce, effectiveMyShopOnly]);
+  }, [page, sortOrder, debouncedSearch, reloadNonce, effectiveMyShopOnly, currentUserId]);
 
   const fetchProducts = useCallback(() => {
     setLoading(true);
@@ -336,17 +346,12 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
     }
   }
 
-  const shopFilteredProducts = useMemo(
-    () => (effectiveMyShopOnly ? products.filter((product) => canManageProduct(product)) : products),
-    [products, effectiveMyShopOnly, canManageProduct],
-  );
-
   const categories = useMemo(() => {
-    const names = shopFilteredProducts
+    const names = products
       .map((product) => product.category?.name)
       .filter((name): name is string => Boolean(name));
     return ["All", ...new Set(names)];
-  }, [shopFilteredProducts]);
+  }, [products]);
 
   const effectiveCategory = categories.includes(activeCategory) ? activeCategory : "All";
 
@@ -391,6 +396,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
   }
 
   function openAddModal() {
+    loadMerchantCategories();
     setEditingProduct(null);
     setNewName("");
     setNewPrice("");
@@ -403,6 +409,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
   }
 
   function openEditModal(product: ApiProduct) {
+    loadMerchantCategories();
     setEditingProduct(product);
     setNewName(product.name || product.title || "");
     setNewPrice(String(Number(product.basePrice ?? 0)));
@@ -445,7 +452,11 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
         description: trimmedDescription,
         basePrice: Math.round(parsedPrice * 100) / 100,
         status: newStatus,
-        ...(newCategoryId ? { categoryId: Number(newCategoryId) } : {}),
+        ...(isEditing
+          ? { categoryId: newCategoryId ? Number(newCategoryId) : null }
+          : newCategoryId
+            ? { categoryId: Number(newCategoryId) }
+            : {}),
         ...(isEditing || imageUrls.length > 0 ? { images: imageUrls } : {}),
       };
 
@@ -530,9 +541,9 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
   }
 
   const visibleProducts = useMemo(() => {
-    if (effectiveCategory === "All") return shopFilteredProducts;
-    return shopFilteredProducts.filter((product) => product.category?.name === effectiveCategory);
-  }, [shopFilteredProducts, effectiveCategory]);
+    if (effectiveCategory === "All") return products;
+    return products.filter((product) => product.category?.name === effectiveCategory);
+  }, [products, effectiveCategory]);
 
   return (
     <div className="feed-page-body min-h-screen flex flex-col">
@@ -815,7 +826,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
           )}
         </section>
 
-        {!loading && !effectiveMyShopOnly && meta.totalPages > 1 && (
+        {!loading && meta.totalPages > 1 && (
           <nav
             aria-label="Products pagination"
             className="mt-8 flex items-center justify-center gap-3 text-sm"

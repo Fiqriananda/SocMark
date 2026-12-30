@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 
 export class ListProductsDto {
   @IsOptional()
@@ -25,6 +25,15 @@ export class ListProductsDto {
   @IsString()
   @MaxLength(160)
   search?: string;
+
+  @IsOptional()
+  @IsUUID()
+  ownerId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  shop?: string;
 
   @IsOptional()
   @IsIn(['price_asc', 'price_desc', 'latest'])

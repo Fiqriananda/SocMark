@@ -92,9 +92,20 @@ export class ProductsService {
   }
 
   async findAll(query: ListProductsDto) {
+    const trimmedShop = query.shop?.trim();
+    const shopIsUuid = Boolean(trimmedShop && isUUID(trimmedShop));
     const where = {
       status: ProductStatus.active,
       ...(query.category ? { categoryId: query.category } : {}),
+      ...(shopIsUuid ? { shopId: trimmedShop } : {}),
+      ...(query.ownerId || (trimmedShop && !shopIsUuid)
+        ? {
+            shop: {
+              ...(query.ownerId ? { ownerId: query.ownerId } : {}),
+              ...(trimmedShop && !shopIsUuid ? { slug: trimmedShop } : {}),
+            },
+          }
+        : {}),
       ...(query.search?.trim()
         ? {
             OR: [
@@ -148,11 +159,13 @@ export class ProductsService {
     const product = await this.findProduct(idOrSlug, false);
     await this.ensureOwner(ownerId, product.shopId);
 
-    let categoryIdNumber: number | undefined = undefined;
+    let categoryIdValue: number | null | undefined = undefined;
 
-    if (dto.categoryId !== undefined && dto.categoryId !== null) {
-      categoryIdNumber = Number(dto.categoryId);
-      await this.ensureCategoryExists(dto.categoryId);
+    if (dto.categoryId === null) {
+      categoryIdValue = null;
+    } else if (dto.categoryId !== undefined) {
+      categoryIdValue = Number(dto.categoryId);
+      await this.ensureCategoryExists(categoryIdValue);
     }
 
     const primaryVariant = product.variants?.find((v) => v.isActive !== false) ?? product.variants?.[0];
@@ -168,7 +181,7 @@ export class ProductsService {
             }
           : {}),
         ...(dto.description !== undefined ? { description: dto.description } : {}),
-        ...(dto.categoryId !== undefined ? { categoryId: categoryIdNumber } : {}),
+        ...(dto.categoryId !== undefined ? { categoryId: categoryIdValue } : {}),
         ...(dto.basePrice !== undefined ? { basePrice: dto.basePrice } : {}),
         ...(dto.status !== undefined ? { status: dto.status } : {}),
         ...(dto.condition !== undefined ? { condition: dto.condition } : {}),
