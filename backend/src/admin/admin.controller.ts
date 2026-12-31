@@ -131,4 +131,12 @@ export class AdminController {
   getPlatformStats() {
     return this.adminService.getPlatformStats();
   }
+
+  @Get('overview')
+  @ApiOperation({ summary: 'Get Master Admin command center overview including shops, 7-day trend, and disputes' })
+  @ApiResponse({ status: 200, description: 'Master Admin overview returned' })
+  @ApiResponse({ status: 403, description: 'Forbidden — ADMIN role required' })
+  getMasterOverview() {
+    return this.adminService.getMasterOverview();
+  }
 }

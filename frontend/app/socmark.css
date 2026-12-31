@@ -5503,9 +5503,17 @@ textarea:focus {
   color: #374151;
 }
 
-.detail-make-offer:hover {
+.detail-make-offer:hover:not(:disabled) {
   border-color: #ea580c;
   color: #c2410c;
+}
+
+.detail-make-offer:disabled {
+  opacity: 0.52;
+  background: #f3f4f6;
+  border-color: #e5e7eb;
+  color: #9ca3af;
+  cursor: not-allowed;
 }
 
 .merchant-trust-card {

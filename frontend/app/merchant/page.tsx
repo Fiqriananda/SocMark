@@ -29,6 +29,7 @@ import {
   type MerchantRevenueTrendPoint,
 } from "../lib/api";
 import { FALLBACK_IMAGE, formatTimeAgo } from "../lib/feedApi";
+import { decodeJwt, readStorage, STORAGE_KEYS } from "../lib/session";
 import "./merchant.css";
 
 type MerchantSection =
@@ -101,6 +102,7 @@ function formatMoney(value: number): string {
 
 function formatCompactMoney(value: number): string {
   if (!Number.isFinite(value) || value === 0) return "$0";
+  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1000) return `$${(value / 1000).toFixed(1)}k`;
   return `$${Math.round(value)}`;
 }
@@ -165,23 +167,6 @@ function productStatusLabel(status: string): string {
   }
 }
 
-function sectionTitle(section: MerchantSection): string {
-  switch (section) {
-    case "dashboard":
-      return "Dashboard";
-    case "orders":
-      return "Pesanan";
-    case "products":
-      return "Semua Produk";
-    case "add-product":
-      return "Editor Produk";
-    case "social":
-      return "Konten & Chat";
-    case "settings":
-      return "Pengaturan Toko";
-  }
-}
-
 function parseSection(tab: string | null): MerchantSection {
   if (
     tab === "dashboard" ||
@@ -233,7 +218,7 @@ function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
 function RevenueAreaChart({ series }: { series: MerchantRevenueTrendPoint[] }) {
   const width = 600;
   const height = 196;
-  const padLeft = 52;
+  const padLeft = 58;
   const padRight = 18;
   const padTop = 18;
   const padBottom = 14;
@@ -268,8 +253,8 @@ function RevenueAreaChart({ series }: { series: MerchantRevenueTrendPoint[] }) {
       >
         <defs>
           <linearGradient id="mpRevGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#ea580c" stopOpacity="0.18" />
-            <stop offset="100%" stopColor="#ea580c" stopOpacity="0.01" />
+            <stop offset="0%" stopColor="#007a87" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#76e8cd" stopOpacity="0.02" />
           </linearGradient>
         </defs>
 
@@ -282,7 +267,7 @@ function RevenueAreaChart({ series }: { series: MerchantRevenueTrendPoint[] }) {
                 y1={y}
                 x2={width - padRight}
                 y2={y}
-                stroke="#eaecf0"
+                stroke="#e2ecec"
                 strokeDasharray={tick === 0 ? undefined : "3 3"}
                 strokeWidth="1"
               />
@@ -290,7 +275,7 @@ function RevenueAreaChart({ series }: { series: MerchantRevenueTrendPoint[] }) {
                 x={padLeft - 10}
                 y={y + 4}
                 textAnchor="end"
-                fill="#98a2b3"
+                fill="#718f95"
                 fontSize="11"
                 fontFamily="inherit"
               >
@@ -305,8 +290,8 @@ function RevenueAreaChart({ series }: { series: MerchantRevenueTrendPoint[] }) {
           <path
             d={linePath}
             fill="none"
-            stroke="#ea580c"
-            strokeWidth="2.2"
+            stroke="#007a87"
+            strokeWidth="2.4"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -317,10 +302,10 @@ function RevenueAreaChart({ series }: { series: MerchantRevenueTrendPoint[] }) {
             <circle
               cx={pt.x}
               cy={pt.y}
-              r={pt.revenue > 0 ? 4 : 2.5}
-              fill={pt.revenue > 0 ? "#ffffff" : "#ea580c"}
-              stroke="#ea580c"
-              strokeWidth={pt.revenue > 0 ? 2.2 : 0}
+              r={pt.revenue > 0 ? 4.2 : 2.5}
+              fill={pt.revenue > 0 ? "#ffffff" : "#007a87"}
+              stroke="#007a87"
+              strokeWidth={pt.revenue > 0 ? 2.4 : 0}
             />
             <circle cx={pt.x} cy={pt.y} r="11" fill="transparent">
               <title>{`${pt.label}: ${formatMoney(pt.revenue)} (${pt.orders} pesanan)`}</title>
@@ -348,6 +333,8 @@ function MerchantWorkspaceInner() {
   const urlSection = parseSection(searchParams.get("tab"));
   const [section, setSection] = useState<MerchantSection>(urlSection);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [quickQuery, setQuickQuery] = useState("");
+  const [copiedSlug, setCopiedSlug] = useState(false);
 
   const [data, setData] = useState<MerchantDashboardDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -405,6 +392,13 @@ function MerchantWorkspaceInner() {
 
   const hasMerchantRole = Boolean(user?.roles.includes("merchant"));
   const hasCreatorRole = Boolean(user?.roles.includes("creator"));
+  const token = readStorage(STORAGE_KEYS.token);
+  const claims = token
+    ? decodeJwt<{ role?: string; roles?: string[] }>(token)
+    : null;
+  const hasAdminRole =
+    claims?.role === "admin" ||
+    (Array.isArray(claims?.roles) && claims.roles.includes("ADMIN"));
   const isMerchantActive =
     status === "authenticated" && activeRole === "merchant";
 
@@ -910,7 +904,7 @@ function MerchantWorkspaceInner() {
             menautkan katalog di feed.
           </p>
           <div className="mp-gate-actions">
-            <Link href="/onboarding?tab=merchant" className="mp-btn-accent">
+            <Link href="/onboarding?tab=merchant" className="mp-btn-primary">
               Ajukan KYC Merchant
             </Link>
             <Link href="/feed" className="mp-btn-outline">
@@ -976,7 +970,7 @@ function MerchantWorkspaceInner() {
           key: "paid",
           label: "Dibayar (Perlu Proses)",
           count: orderStatusCounts.paid,
-          color: "#ea580c",
+          color: "#007a87",
           segClass: "paid",
         },
         {
@@ -990,28 +984,28 @@ function MerchantWorkspaceInner() {
           key: "shipped",
           label: "Dalam Pengiriman",
           count: orderStatusCounts.shipped,
-          color: "#2563eb",
+          color: "#0ea5e9",
           segClass: "shipped",
         },
         {
           key: "completed",
           label: "Selesai & Cair",
           count: orderStatusCounts.completed,
-          color: "#12b76a",
+          color: "#10b981",
           segClass: "completed",
         },
         {
           key: "disputed",
           label: "Sengketa",
           count: orderStatusCounts.disputed,
-          color: "#f04438",
+          color: "#e11d48",
           segClass: "disputed",
         },
         {
           key: "cancelled",
           label: "Dibatalkan",
           count: orderStatusCounts.cancelled,
-          color: "#98a2b3",
+          color: "#94a3b8",
           segClass: "cancelled",
         },
       ]
@@ -1022,7 +1016,11 @@ function MerchantWorkspaceInner() {
     pipelineRows.reduce((acc, r) => acc + r.count, 0),
   );
 
-  const renderNavContent = () => (
+  const storefrontPath = shop?.slug
+    ? `/products?shop=${encodeURIComponent(shop.slug)}`
+    : "/products";
+
+  const renderNavContent = (isDrawer = false) => (
     <>
       <div className="mp-brand-bar">
         <Link href="/feed" className="mp-brand-link">
@@ -1045,30 +1043,74 @@ function MerchantWorkspaceInner() {
           </span>
           <span>SocMark</span>
         </Link>
-        <span className="mp-brand-tag">Seller</span>
+        {isDrawer ? (
+          <button
+            type="button"
+            className="mp-drawer-close"
+            aria-label="Tutup menu navigasi"
+            onClick={() => setDrawerOpen(false)}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        ) : (
+          <span className="mp-brand-tag">Seller</span>
+        )}
       </div>
 
-      <div className="mp-store-chip">
-        {shop?.logoUrl ? (
-          <img
-            src={optimizeImageUrl(shop.logoUrl)}
-            alt={shop.shopName}
-            className="mp-store-avatar"
-          />
-        ) : (
-          <span className="mp-store-avatar" aria-hidden="true">
-            {(shop?.shopName || user.displayName || "S").charAt(0).toUpperCase()}
-          </span>
-        )}
-        <div className="mp-store-meta">
-          <span className="mp-store-name">
-            {shop?.shopName || "Seller Center"}
-          </span>
-          <span className="mp-store-slug">
-            <span className="mp-live-dot" aria-hidden="true" />
-            <span>@{shop?.slug || user.username}</span>
-          </span>
+      <div className="mp-store-card">
+        <div className="mp-store-top">
+          {shop?.logoUrl ? (
+            <img
+              src={optimizeImageUrl(shop.logoUrl)}
+              alt={shop.shopName}
+              className="mp-store-avatar"
+            />
+          ) : (
+            <span className="mp-store-avatar" aria-hidden="true">
+              {(shop?.shopName || user.displayName || "S")
+                .charAt(0)
+                .toUpperCase()}
+            </span>
+          )}
+          <div className="mp-store-meta">
+            <span className="mp-store-name">
+              {shop?.shopName || "Seller Center"}
+            </span>
+            <span className="mp-store-slug">
+              <span className="mp-live-dot" aria-hidden="true" />
+              <span>@{shop?.slug || user.username}</span>
+            </span>
+          </div>
         </div>
+        <Link href={storefrontPath} className="mp-visit-store-btn">
+          <span>Kunjungi Toko</span>
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </Link>
       </div>
 
       <nav className="mp-nav-sections" aria-label="Menu Merchant">
@@ -1242,6 +1284,24 @@ function MerchantWorkspaceInner() {
       </nav>
 
       <div className="mp-rail-footer">
+        {hasAdminRole && (
+          <Link href="/admin" className="mp-rail-link">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+            </svg>
+            <span>Master Admin</span>
+          </Link>
+        )}
         {hasCreatorRole && (
           <Link href="/creator" className="mp-rail-link">
             <svg
@@ -1260,24 +1320,6 @@ function MerchantWorkspaceInner() {
             <span>Creator Studio</span>
           </Link>
         )}
-        <Link href="/products" className="mp-rail-link">
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-            <polyline points="15 3 21 3 21 9" />
-            <line x1="10" y1="14" x2="21" y2="3" />
-          </svg>
-          <span>Katalog Publik</span>
-        </Link>
         <Link href="/feed" className="mp-rail-link">
           <svg
             width="15"
@@ -1311,7 +1353,7 @@ function MerchantWorkspaceInner() {
             onClick={() => setDrawerOpen(false)}
           />
           <aside className="mp-drawer" aria-label="Menu Mobile Seller Center">
-            {renderNavContent()}
+            {renderNavContent(true)}
           </aside>
         </>
       )}
@@ -1340,20 +1382,87 @@ function MerchantWorkspaceInner() {
                 <line x1="4" y1="17" x2="20" y2="17" />
               </svg>
             </button>
-            <div className="mp-crumb">
-              <span>{shop?.shopName || "Seller Center"}</span>
-              <span>/</span>
-              <strong>{sectionTitle(section)}</strong>
-            </div>
+            <span className="mp-mobile-brand-title">
+              {shop?.shopName || "Seller Center"}
+            </span>
+            <form
+              className="mp-global-search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const term = quickQuery.trim();
+                if (!term) return;
+                if (section === "orders") {
+                  setOrderSearch(term);
+                } else {
+                  setProductSearch(term);
+                  navigateSection("products");
+                }
+              }}
+            >
+              <span className="mp-global-search-icon" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </span>
+              <input
+                type="search"
+                className="mp-global-search-input"
+                placeholder={`Cari produk atau pesanan di ${shop?.shopName || "toko"}...`}
+                aria-label="Pencarian cepat Seller Center"
+                value={quickQuery}
+                onChange={(e) => setQuickQuery(e.target.value)}
+              />
+            </form>
           </div>
 
           <div className="mp-topbar-right">
             <button
               type="button"
-              className="mp-btn-ghost"
+              className="mp-icon-pill"
+              aria-label="Pesanan perlu diproses"
+              title="Pesanan perlu diproses"
+              onClick={() => {
+                setOrderFilter("paid");
+                navigateSection("orders");
+              }}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+              </svg>
+              {stats && stats.pendingShipmentCount > 0 && (
+                <span className="mp-bell-badge">
+                  {stats.pendingShipmentCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="mp-icon-pill"
               onClick={triggerReload}
               disabled={loading}
               aria-label="Muat ulang data"
+              title="Muat ulang data"
             >
               <svg
                 width="15"
@@ -1364,13 +1473,12 @@ function MerchantWorkspaceInner() {
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                aria-hidden="true"
               >
                 <polyline points="23 4 23 10 17 10" />
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
               </svg>
-              <span>Refresh</span>
             </button>
+
             <button
               type="button"
               className="mp-btn-primary"
@@ -1389,7 +1497,8 @@ function MerchantWorkspaceInner() {
               >
                 <path d="M12 5v14M5 12h14" />
               </svg>
-              <span>Tambah Produk</span>
+              <span className="mp-cta-full">Tambah Produk</span>
+              <span className="mp-cta-short">Produk</span>
             </button>
           </div>
         </header>
@@ -1505,154 +1614,164 @@ function MerchantWorkspaceInner() {
             <>
               <div className="mp-page-head">
                 <div className="mp-page-copy">
-                  <h1 className="mp-page-title">{shop.shopName}</h1>
+                  <h1 className="mp-page-title">
+                    Selamat datang, {shop.shopName}
+                  </h1>
                   <p className="mp-page-sub">
-                    Ringkasan pendapatan, pemenuhan pesanan, dan kesehatan
-                    inventaris toko Anda.
+                    Ringkasan penjualan, pesanan masuk, dan performa inventaris
+                    toko Anda.
                   </p>
                 </div>
                 <div className="mp-actions-row">
-                  <button
-                    type="button"
-                    className="mp-btn-outline"
-                    onClick={() => navigateSection("orders")}
-                  >
-                    Kelola Pesanan
-                  </button>
+                  <div className="mp-store-link-pill">
+                    <Link href={storefrontPath} className="mp-store-link-text">
+                      /products?shop={shop.slug}
+                    </Link>
+                    <button
+                      type="button"
+                      className="mp-copy-btn"
+                      onClick={() => {
+                        if (typeof navigator !== "undefined" && navigator.clipboard) {
+                          void navigator.clipboard.writeText(
+                            `${window.location.origin}${storefrontPath}`,
+                          );
+                        }
+                        setCopiedSlug(true);
+                        window.setTimeout(() => setCopiedSlug(false), 1800);
+                      }}
+                    >
+                      {copiedSlug ? "Tersalin" : "Salin Link"}
+                    </button>
+                  </div>
                 </div>
               </div>
 
               <section className="mp-kpi-grid" aria-label="Ringkasan KPI toko">
                 <article className="mp-kpi-card">
-                  <div className="mp-kpi-top">
-                    <span className="mp-kpi-label">Pendapatan Cair</span>
-                    <span className="mp-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <line x1="12" y1="2" x2="12" y2="22" />
-                        <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="mp-kpi-value-row">
+                  <div className="mp-kpi-body">
+                    <span className="mp-kpi-label">Total Penjualan Cair</span>
                     <strong className="mp-kpi-value">
                       {formatMoney(stats.totalRevenue)}
                     </strong>
-                    <span className="mp-kpi-delta positive">
-                      {completionRate}% selesai
-                    </span>
+                    <div className="mp-kpi-meta">
+                      <span className="mp-kpi-delta positive">
+                        {completionRate}% selesai
+                      </span>
+                      <span className="mp-kpi-sub">
+                        Escrow {formatMoney(stats.escrowHeldAmount)}
+                      </span>
+                    </div>
                   </div>
-                  <span className="mp-kpi-sub">
-                    Escrow tertahan {formatMoney(stats.escrowHeldAmount)}
+                  <span className="mp-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <line x1="12" y1="2" x2="12" y2="22" />
+                      <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+                    </svg>
                   </span>
                 </article>
 
                 <article className="mp-kpi-card">
-                  <div className="mp-kpi-top">
-                    <span className="mp-kpi-label">Perlu Diproses</span>
-                    <span className="mp-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <rect x="1" y="3" width="15" height="13" rx="2" />
-                        <polygon points="16 8 20 8 23 11 23 16 16 16 16 8" />
-                        <circle cx="5.5" cy="18.5" r="2.5" />
-                        <circle cx="18.5" cy="18.5" r="2.5" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="mp-kpi-value-row">
+                  <div className="mp-kpi-body">
+                    <span className="mp-kpi-label">Pesanan Perlu Proses</span>
                     <strong className="mp-kpi-value">
                       {stats.pendingShipmentCount}
                     </strong>
-                    <span
-                      className={`mp-kpi-delta ${stats.pendingShipmentCount > 0 ? "warn" : ""}`}
-                    >
-                      {stats.totalOrders} total
-                    </span>
+                    <div className="mp-kpi-meta">
+                      <span
+                        className={`mp-kpi-delta ${stats.pendingShipmentCount > 0 ? "warn" : ""}`}
+                      >
+                        {stats.totalOrders} total
+                      </span>
+                      <span className="mp-kpi-sub">
+                        {stats.shippedCount} dikirim
+                      </span>
+                    </div>
                   </div>
-                  <span className="mp-kpi-sub">
-                    {stats.shippedCount} dikirim · {stats.disputedCount}{" "}
-                    sengketa
+                  <span className="mp-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+                      <path d="m3.3 7 8.7 5 8.7-5M12 22V12" />
+                    </svg>
                   </span>
                 </article>
 
                 <article className="mp-kpi-card">
-                  <div className="mp-kpi-top">
+                  <div className="mp-kpi-body">
                     <span className="mp-kpi-label">Produk Aktif</span>
-                    <span className="mp-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
-                        <line x1="3" y1="6" x2="21" y2="6" />
-                        <path d="M16 10a4 4 0 0 1-8 0" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="mp-kpi-value-row">
                     <strong className="mp-kpi-value">
                       {stats.activeProducts}
                     </strong>
-                    <span className="mp-kpi-delta">{activeRatio}% aktif</span>
+                    <div className="mp-kpi-meta">
+                      <span className="mp-kpi-delta">{activeRatio}% aktif</span>
+                      <span className="mp-kpi-sub">
+                        {stats.lowStockCount} stok menipis
+                      </span>
+                    </div>
                   </div>
-                  <span className="mp-kpi-sub">
-                    {stats.totalProducts} katalog · {stats.lowStockCount} stok
-                    menipis
+                  <span className="mp-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
+                      <line x1="3" y1="6" x2="21" y2="6" />
+                      <path d="M16 10a4 4 0 0 1-8 0" />
+                    </svg>
                   </span>
                 </article>
 
                 <article className="mp-kpi-card">
-                  <div className="mp-kpi-top">
-                    <span className="mp-kpi-label">Reputasi &amp; Feed</span>
-                    <span className="mp-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="mp-kpi-value-row">
+                  <div className="mp-kpi-body">
+                    <span className="mp-kpi-label">Rating &amp; Feed</span>
                     <strong className="mp-kpi-value">
                       {shop.ratingAvg.toFixed(1)}
                     </strong>
-                    <span className="mp-kpi-delta">
-                      {stats.tagClicks} klik pin
-                    </span>
+                    <div className="mp-kpi-meta">
+                      <span className="mp-kpi-delta positive">
+                        {stats.tagClicks} klik pin
+                      </span>
+                      <span className="mp-kpi-sub">
+                        {shop.reviewCount} ulasan
+                      </span>
+                    </div>
                   </div>
-                  <span className="mp-kpi-sub">
-                    {shop.reviewCount} ulasan · {stats.quickCartAdds} keranjang
-                    feed
+                  <span className="mp-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                    </svg>
                   </span>
                 </article>
               </section>
@@ -2106,7 +2225,7 @@ function MerchantWorkspaceInner() {
 
                       <button
                         type="button"
-                        className="mp-btn-accent"
+                        className="mp-btn-primary"
                         disabled={bulkBusy}
                         onClick={() => void handleBulkOrderUpdate()}
                       >
@@ -2327,7 +2446,7 @@ function MerchantWorkspaceInner() {
                                           </button>
                                           <button
                                             type="button"
-                                            className="mp-btn-accent"
+                                            className="mp-btn-primary"
                                             disabled={
                                               updatingOrderId === order.id
                                             }
@@ -2856,11 +2975,32 @@ function MerchantWorkspaceInner() {
                   <section className="mp-card">
                     <h2 className="mp-card-title">Pratinjau Katalog</h2>
                     <div className="mp-live-product-card">
-                      <SafeThumb
-                        src={parsedProductImages[0] ?? null}
-                        alt={prodName || "Pratinjau produk"}
-                        className="mp-live-product-img"
-                      />
+                      {parsedProductImages[0] ? (
+                        <SafeThumb
+                          src={parsedProductImages[0]}
+                          alt={prodName || "Pratinjau produk"}
+                          className="mp-live-product-img"
+                        />
+                      ) : (
+                        <div className="mp-live-product-placeholder">
+                          <svg
+                            width="28"
+                            height="28"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <rect x="3" y="3" width="18" height="18" rx="3" />
+                            <circle cx="9" cy="9" r="2" />
+                            <path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21" />
+                          </svg>
+                          <span>Tambahkan URL gambar untuk pratinjau</span>
+                        </div>
+                      )}
                       <div className="mp-live-product-body">
                         <span className="mp-item-title">
                           {prodName.trim() || "Nama produk tampil di sini"}
@@ -3057,7 +3197,8 @@ function MerchantWorkspaceInner() {
                           {shopNameInput || "Nama Toko"}
                         </div>
                         <div style={{ fontSize: 12.5, opacity: 0.85 }}>
-                          socmark.id/shop/{finalizeSlug(shopSlugInput) || "toko"}
+                          socmark.id/products?shop=
+                          {finalizeSlug(shopSlugInput) || "toko"}
                         </div>
                       </div>
                     </div>
@@ -3091,7 +3232,9 @@ function MerchantWorkspaceInner() {
                           Slug URL Toko
                         </label>
                         <div className="mp-slug-box">
-                          <span className="mp-slug-prefix">socmark.id/</span>
+                          <span className="mp-slug-prefix">
+                            /products?shop=
+                          </span>
                           <input
                             id="mp-shop-slug"
                             type="text"

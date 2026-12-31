@@ -19,6 +19,7 @@ import {
   type CreatorDashboardDto,
 } from "../lib/api";
 import { FALLBACK_IMAGE, formatTimeAgo } from "../lib/feedApi";
+import { decodeJwt, readStorage, STORAGE_KEYS } from "../lib/session";
 import "./creator-studio.css";
 
 type CreatorTab = "overview" | "catalog" | "posts" | "mediakit";
@@ -131,7 +132,7 @@ function CreatorActivityChart({
         <span className="cs-legend-item">
           <span
             className="cs-legend-dot"
-            style={{ backgroundColor: "#4f46e5" }}
+            style={{ backgroundColor: "#007a87" }}
             aria-hidden="true"
           />
           Klik Pin Produk
@@ -139,7 +140,7 @@ function CreatorActivityChart({
         <span className="cs-legend-item">
           <span
             className="cs-legend-dot"
-            style={{ backgroundColor: "#12b76a" }}
+            style={{ backgroundColor: "#76e8cd" }}
             aria-hidden="true"
           />
           Tambah Keranjang
@@ -198,7 +199,7 @@ function CreatorActivityChart({
                 width={barW}
                 height={clickH}
                 rx={3}
-                fill={point.clicks > 0 ? "#4f46e5" : "#e4e7ec"}
+                fill={point.clicks > 0 ? "#007a87" : "#e2ecec"}
               >
                 <title>
                   {point.label}: {point.clicks} klik pin produk
@@ -210,7 +211,7 @@ function CreatorActivityChart({
                 width={barW}
                 height={cartH}
                 rx={3}
-                fill={point.cartAdds > 0 ? "#12b76a" : "#e4e7ec"}
+                fill={point.cartAdds > 0 ? "#38cfa9" : "#e2ecec"}
               >
                 <title>
                   {point.label}: {point.cartAdds} tambah keranjang
@@ -246,6 +247,13 @@ function CreatorStudioInner() {
 
   const hasCreatorRole = Boolean(user?.roles.includes("creator"));
   const hasMerchantRole = Boolean(user?.roles.includes("merchant"));
+  const token = readStorage(STORAGE_KEYS.token);
+  const claims = token
+    ? decodeJwt<{ role?: string; roles?: string[] }>(token)
+    : null;
+  const hasAdminRole =
+    claims?.role === "admin" ||
+    (Array.isArray(claims?.roles) && claims.roles.includes("ADMIN"));
   const canLoadStudio = Boolean(
     status === "authenticated" &&
       user &&
@@ -609,7 +617,7 @@ function CreatorStudioInner() {
   ).length;
   const regularPostsCount = data.recentPosts.length - shoppablePostsCount;
 
-  const renderNavContent = () => (
+  const renderNavContent = (isDrawer = false) => (
     <>
       <div className="cs-brand-bar">
         <Link href="/feed" className="cs-brand-link">
@@ -632,44 +640,86 @@ function CreatorStudioInner() {
           </span>
           <span>SocMark</span>
         </Link>
-        <span className="cs-brand-tag">Creator</span>
+        {isDrawer ? (
+          <button
+            type="button"
+            className="cs-drawer-close"
+            aria-label="Tutup menu navigasi"
+            onClick={() => setDrawerOpen(false)}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        ) : (
+          <span className="cs-brand-tag">Creator</span>
+        )}
       </div>
 
       <div className="cs-profile-chip">
-        {profile.avatarUrl ? (
-          <img
-            src={optimizeImageUrl(profile.avatarUrl)}
-            alt={profile.displayName}
-            className="cs-creator-avatar"
-          />
-        ) : (
-          <span className="cs-creator-avatar" aria-hidden="true">
-            {getInitials(profile.displayName)}
-          </span>
-        )}
-        <div className="cs-profile-meta">
-          <span className="cs-name-row">
-            <span className="cs-creator-name">{profile.displayName}</span>
-            {profile.isVerified && (
-              <svg
-                className="cs-verified-icon"
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                aria-label="Terverifikasi"
-              >
-                <path d="M12 2 14.9 4.2 18.5 3.9 19.6 7.4 22.5 9.6 21.6 13.1 22.5 16.6 19.6 18.8 18.5 22.3 14.9 22 12 24.2 9.1 22 5.5 22.3 4.4 18.8 1.5 16.6 2.4 13.1 1.5 9.6 4.4 7.4 5.5 3.9 9.1 4.2 12 2Zm-1.2 13.8 5.2-5.2-1.4-1.4-3.8 3.8-1.8-1.8-1.4 1.4 3.2 3.2Z" />
-              </svg>
-            )}
-          </span>
-          <span className="cs-creator-handle">
-            <span className="cs-live-dot" aria-hidden="true" />
-            <span>
-              @{profile.username} · {commissionPct}%
+        <div className="cs-profile-top">
+          {profile.avatarUrl ? (
+            <img
+              src={optimizeImageUrl(profile.avatarUrl)}
+              alt={profile.displayName}
+              className="cs-creator-avatar"
+            />
+          ) : (
+            <span className="cs-creator-avatar" aria-hidden="true">
+              {getInitials(profile.displayName)}
             </span>
-          </span>
+          )}
+          <div className="cs-profile-meta">
+            <span className="cs-name-row">
+              <span className="cs-creator-name">{profile.displayName}</span>
+              {profile.isVerified && (
+                <svg
+                  className="cs-verified-icon"
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-label="Terverifikasi"
+                >
+                  <path d="M12 2 14.9 4.2 18.5 3.9 19.6 7.4 22.5 9.6 21.6 13.1 22.5 16.6 19.6 18.8 18.5 22.3 14.9 22 12 24.2 9.1 22 5.5 22.3 4.4 18.8 1.5 16.6 2.4 13.1 1.5 9.6 4.4 7.4 5.5 3.9 9.1 4.2 12 2Zm-1.2 13.8 5.2-5.2-1.4-1.4-3.8 3.8-1.8-1.8-1.4 1.4 3.2 3.2Z" />
+                </svg>
+              )}
+            </span>
+            <span className="cs-creator-handle">
+              <span className="cs-live-dot" aria-hidden="true" />
+              <span>
+                @{profile.username} · {commissionPct}%
+              </span>
+            </span>
+          </div>
         </div>
+        <Link href="/feed" className="cs-visit-btn">
+          <span>Buka Feed Affiliate</span>
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+        </Link>
       </div>
 
       <nav className="cs-nav-sections" aria-label="Menu Creator Studio">
@@ -788,6 +838,24 @@ function CreatorStudioInner() {
       </nav>
 
       <div className="cs-rail-footer">
+        {hasAdminRole && (
+          <Link href="/admin" className="cs-rail-link">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+            </svg>
+            <span>Master Admin</span>
+          </Link>
+        )}
         {hasMerchantRole && (
           <Link href="/merchant" className="cs-rail-link">
             <svg
@@ -856,7 +924,7 @@ function CreatorStudioInner() {
             onClick={() => setDrawerOpen(false)}
           />
           <aside className="cs-drawer" aria-label="Menu Mobile Creator Studio">
-            {renderNavContent()}
+            {renderNavContent(true)}
           </aside>
         </>
       )}
@@ -915,7 +983,7 @@ function CreatorStudioInner() {
               </svg>
               <span>Refresh</span>
             </button>
-            <Link href="/feed" className="cs-btn-primary">
+            <Link href="/feed" className="cs-btn-primary cs-topbar-cta">
               <svg
                 width="14"
                 height="14"
@@ -929,7 +997,8 @@ function CreatorStudioInner() {
               >
                 <path d="M12 5v14M5 12h14" />
               </svg>
-              <span>Buat Post Affiliate</span>
+              <span className="cs-cta-full">Buat Post Affiliate</span>
+              <span className="cs-cta-short">Post</span>
             </Link>
           </div>
         </header>
@@ -1023,135 +1092,134 @@ function CreatorStudioInner() {
                 aria-label="Ringkasan KPI Affiliate Creator"
               >
                 <article className="cs-kpi-card">
-                  <div className="cs-kpi-top">
+                  <div className="cs-kpi-body">
                     <span className="cs-kpi-label">
                       Estimasi Komisi ({commissionPct}%)
                     </span>
-                    <span className="cs-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <line x1="12" y1="2" x2="12" y2="22" />
-                        <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="cs-kpi-value-row">
                     <strong className="cs-kpi-value">
                       {formatMoney(stats.estimatedCommission)}
                     </strong>
-                    <span className="cs-kpi-delta positive">
-                      Rate {commissionPct}%
-                    </span>
+                    <div className="cs-kpi-meta">
+                      <span className="cs-kpi-delta positive">
+                        Rate {commissionPct}%
+                      </span>
+                      <span className="cs-kpi-sub">
+                        GMV {formatMoney(stats.attributedGmv)} (
+                        {stats.attributedCartItems})
+                      </span>
+                    </div>
                   </div>
-                  <span className="cs-kpi-sub">
-                    GMV ter-atribusi {formatMoney(stats.attributedGmv)} (
-                    {stats.attributedCartItems} item)
+                  <span className="cs-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <line x1="12" y1="2" x2="12" y2="22" />
+                      <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+                    </svg>
                   </span>
                 </article>
 
                 <article className="cs-kpi-card">
-                  <div className="cs-kpi-top">
+                  <div className="cs-kpi-body">
                     <span className="cs-kpi-label">Klik Pin Produk</span>
-                    <span className="cs-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M15 3h6v6" />
-                        <path d="M10 14 21 3" />
-                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="cs-kpi-value-row">
                     <strong className="cs-kpi-value">{stats.tagClicks}</strong>
-                    <span className="cs-kpi-delta indigo">
-                      CTR {stats.clickToCartRate.toFixed(1)}%
-                    </span>
+                    <div className="cs-kpi-meta">
+                      <span className="cs-kpi-delta indigo">
+                        CTR {stats.clickToCartRate.toFixed(1)}%
+                      </span>
+                      <span className="cs-kpi-sub">
+                        {stats.quickCartAdds} keranjang
+                      </span>
+                    </div>
                   </div>
-                  <span className="cs-kpi-sub">
-                    {stats.quickCartAdds} tambah keranjang dari feed
+                  <span className="cs-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M15 3h6v6" />
+                      <path d="M10 14 21 3" />
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                    </svg>
                   </span>
                 </article>
 
                 <article className="cs-kpi-card">
-                  <div className="cs-kpi-top">
+                  <div className="cs-kpi-body">
                     <span className="cs-kpi-label">Produk Dipromosikan</span>
-                    <span className="cs-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z" />
-                        <line x1="7" y1="7" x2="7.01" y2="7" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="cs-kpi-value-row">
                     <strong className="cs-kpi-value">
                       {stats.activeTaggedProducts}
                     </strong>
-                    <span className="cs-kpi-delta">
-                      {stats.shoppablePosts} shoppable
-                    </span>
+                    <div className="cs-kpi-meta">
+                      <span className="cs-kpi-delta">
+                        {stats.shoppablePosts} shoppable
+                      </span>
+                      <span className="cs-kpi-sub">
+                        {shoppableRatio}% dari {stats.totalPosts} post
+                      </span>
+                    </div>
                   </div>
-                  <span className="cs-kpi-sub">
-                    {shoppableRatio}% dari total {stats.totalPosts} postingan
+                  <span className="cs-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z" />
+                      <line x1="7" y1="7" x2="7.01" y2="7" />
+                    </svg>
                   </span>
                 </article>
 
                 <article className="cs-kpi-card">
-                  <div className="cs-kpi-top">
+                  <div className="cs-kpi-body">
                     <span className="cs-kpi-label">
                       Engagement &amp; Audiens
                     </span>
-                    <span className="cs-kpi-icon" aria-hidden="true">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                        <circle cx="9" cy="7" r="4" />
-                        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                      </svg>
-                    </span>
-                  </div>
-                  <div className="cs-kpi-value-row">
                     <strong className="cs-kpi-value">{totalEngagement}</strong>
-                    <span className="cs-kpi-delta">
-                      {stats.followersCount} pengikut
-                    </span>
+                    <div className="cs-kpi-meta">
+                      <span className="cs-kpi-delta">
+                        {stats.followersCount} pengikut
+                      </span>
+                      <span className="cs-kpi-sub">
+                        {stats.totalLikes} suka · {stats.totalComments} komen
+                      </span>
+                    </div>
                   </div>
-                  <span className="cs-kpi-sub">
-                    {stats.totalLikes} suka · {stats.totalComments} komentar ·{" "}
-                    {stats.totalShares} bagikan
+                  <span className="cs-kpi-medallion" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                      <circle cx="9" cy="7" r="4" />
+                      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                    </svg>
                   </span>
                 </article>
               </section>
@@ -1222,7 +1290,7 @@ function CreatorStudioInner() {
                           className="cs-funnel-bar-fill"
                           style={{
                             width: `${Math.max(4, Math.round((stats.tagClicks / funnelMax) * 100))}%`,
-                            backgroundColor: "#4f46e5",
+                            backgroundColor: "#007a87",
                           }}
                         />
                       </div>
@@ -1242,7 +1310,7 @@ function CreatorStudioInner() {
                           className="cs-funnel-bar-fill"
                           style={{
                             width: `${Math.max(4, Math.round((stats.quickCartAdds / funnelMax) * 100))}%`,
-                            backgroundColor: "#12b76a",
+                            backgroundColor: "#38cfa9",
                           }}
                         />
                       </div>
@@ -1568,6 +1636,8 @@ function CreatorStudioInner() {
                   ) : (
                     <div className="cs-catalog-grid">
                       {filteredCatalog.map((item) => {
+                        const isOutOfStock =
+                          item.totalStock !== null && item.totalStock <= 0;
                         const isLowStock =
                           item.totalStock !== null && item.totalStock <= 5;
                         return (
@@ -1589,11 +1659,19 @@ function CreatorStudioInner() {
                                   {item.shopName}
                                 </span>
                                 <span
-                                  className={`cs-badge ${item.alreadyPromoted ? "emerald" : "indigo"}`}
+                                  className={`cs-badge ${
+                                    isOutOfStock
+                                      ? "rose"
+                                      : item.alreadyPromoted
+                                        ? "emerald"
+                                        : "indigo"
+                                  }`}
                                 >
-                                  {item.alreadyPromoted
-                                    ? "Dipromosikan"
-                                    : "Siap Promosi"}
+                                  {isOutOfStock
+                                    ? "Stok Habis"
+                                    : item.alreadyPromoted
+                                      ? "Dipromosikan"
+                                      : "Siap Promosi"}
                                 </span>
                               </div>
 

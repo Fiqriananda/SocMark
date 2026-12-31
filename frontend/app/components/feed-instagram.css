@@ -590,6 +590,9 @@ form.ig-composer-form {
 }
 
 .ig-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 40px;
   padding: 0 0.95rem;
   border-radius: 999px;

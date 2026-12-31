@@ -120,7 +120,13 @@ function formatPrice(amount: number | string, currency = "USD") {
   }
 }
 
-function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
+function ProductsPageContent({
+  initialQuery,
+  initialShop,
+}: {
+  initialQuery: string;
+  initialShop: string;
+}) {
   const { status: authStatus, activeRole, user } = useAuth();
   const isMerchant = authStatus === "authenticated" && activeRole === "merchant";
   const currentUserId = user?.id ?? null;
@@ -242,6 +248,8 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
         }
         if (effectiveMyShopOnly && currentUserId) {
           params.set("ownerId", currentUserId);
+        } else if (initialShop) {
+          params.set("shop", initialShop);
         }
 
         const res = await apiFetch(`/api/v1/products?${params.toString()}`, { cache: "no-store" });
@@ -287,7 +295,7 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
     return () => {
       cancelled = true;
     };
-  }, [page, sortOrder, debouncedSearch, reloadNonce, effectiveMyShopOnly, currentUserId]);
+  }, [page, sortOrder, debouncedSearch, initialShop, reloadNonce, effectiveMyShopOnly, currentUserId]);
 
   const fetchProducts = useCallback(() => {
     setLoading(true);
@@ -545,14 +553,47 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
     return products.filter((product) => product.category?.name === effectiveCategory);
   }, [products, effectiveCategory]);
 
+  const activeShopName =
+    initialShop && products.length > 0
+      ? products[0].shop?.shopName || initialShop
+      : initialShop;
+
   return (
     <div className="feed-page-body min-h-screen flex flex-col">
       <main className="all-products-page">
         <header className="all-products-heading">
           <div>
-            <span className="all-products-eyebrow">The SocMark edit</span>
-            <h1>Shop all products</h1>
-            <p>Discover pieces selected by creators and independent shops.</p>
+            <span className="all-products-eyebrow">
+              {initialShop ? "Storefront Catalog" : "The SocMark edit"}
+            </span>
+            <h1>{initialShop ? activeShopName : "Shop all products"}</h1>
+            <p>
+              {initialShop
+                ? `Showing active catalog from @${initialShop}.`
+                : "Discover pieces selected by creators and independent shops."}
+            </p>
+            {initialShop && (
+              <div style={{ marginTop: 10 }}>
+                <Link
+                  href="/products"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    minHeight: 36,
+                    padding: "0 12px",
+                    borderRadius: 999,
+                    border: "1px solid #d1d5db",
+                    background: "#ffffff",
+                    color: "#111827",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    textDecoration: "none",
+                  }}
+                >
+                  Lihat Semua Produk Marketplace
+                </Link>
+              </div>
+            )}
           </div>
           <div className="mpm-header-actions">
             {isMerchant && (
@@ -1096,7 +1137,14 @@ function ProductsPageContent({ initialQuery }: { initialQuery: string }) {
 function ProductsRoute() {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") ?? "";
-  return <ProductsPageContent key={initialQuery} initialQuery={initialQuery} />;
+  const initialShop = (searchParams.get("shop") ?? "").trim();
+  return (
+    <ProductsPageContent
+      key={`${initialQuery}:${initialShop}`}
+      initialQuery={initialQuery}
+      initialShop={initialShop}
+    />
+  );
 }
 
 export default function ProductsPage() {

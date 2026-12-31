@@ -26,13 +26,17 @@ describe('AdminService', () => {
   let roleFindMany: ReturnType<typeof vi.fn>;
   let userRoleUpsert: ReturnType<typeof vi.fn>;
   let userRoleUpdateMany: ReturnType<typeof vi.fn>;
+  let userRoleCount: ReturnType<typeof vi.fn>;
   let merchantKycFindMany: ReturnType<typeof vi.fn>;
   let merchantKycCount: ReturnType<typeof vi.fn>;
   let merchantKycFindUnique: ReturnType<typeof vi.fn>;
   let merchantKycUpdateMany: ReturnType<typeof vi.fn>;
   let shopCount: ReturnType<typeof vi.fn>;
   let shopUpsert: ReturnType<typeof vi.fn>;
+  let shopFindMany: ReturnType<typeof vi.fn>;
+  let productCount: ReturnType<typeof vi.fn>;
   let orderFindUnique: ReturnType<typeof vi.fn>;
+  let orderFindMany: ReturnType<typeof vi.fn>;
   let orderUpdateMany: ReturnType<typeof vi.fn>;
   let orderGroupBy: ReturnType<typeof vi.fn>;
   let orderCount: ReturnType<typeof vi.fn>;
@@ -48,13 +52,17 @@ describe('AdminService', () => {
     roleFindMany = vi.fn();
     userRoleUpsert = vi.fn();
     userRoleUpdateMany = vi.fn();
+    userRoleCount = vi.fn();
     merchantKycFindMany = vi.fn();
     merchantKycCount = vi.fn();
     merchantKycFindUnique = vi.fn();
     merchantKycUpdateMany = vi.fn();
     shopCount = vi.fn();
     shopUpsert = vi.fn();
+    shopFindMany = vi.fn();
+    productCount = vi.fn();
     orderFindUnique = vi.fn();
+    orderFindMany = vi.fn();
     orderUpdateMany = vi.fn();
     orderGroupBy = vi.fn();
     orderCount = vi.fn();
@@ -82,16 +90,18 @@ describe('AdminService', () => {
         update: userUpdate,
       },
       role: { findMany: roleFindMany },
-      userRole: { upsert: userRoleUpsert, updateMany: userRoleUpdateMany },
+      userRole: { upsert: userRoleUpsert, updateMany: userRoleUpdateMany, count: userRoleCount },
       merchantKyc: {
         findMany: merchantKycFindMany,
         count: merchantKycCount,
         findUnique: merchantKycFindUnique,
         updateMany: merchantKycUpdateMany,
       },
-      shop: { count: shopCount, upsert: shopUpsert },
+      shop: { count: shopCount, upsert: shopUpsert, findMany: shopFindMany },
+      product: { count: productCount },
       order: {
         findUnique: orderFindUnique,
+        findMany: orderFindMany,
         updateMany: orderUpdateMany,
         groupBy: orderGroupBy,
         count: orderCount,
@@ -531,6 +541,87 @@ describe('AdminService', () => {
         pendingKycCount: 3,
         openDisputes: 2,
       });
+    });
+  });
+
+  describe('getMasterOverview', () => {
+    it('returns platform summary, 7-day trend, shops, recent orders, and disputed orders', async () => {
+      userCount.mockResolvedValue(20);
+      shopCount.mockResolvedValue(2);
+      orderGroupBy.mockResolvedValue([
+        { status: OrderStatus.completed, _count: { _all: 4 } },
+        { status: OrderStatus.disputed, _count: { _all: 1 } },
+      ]);
+      escrowAggregate
+        .mockResolvedValueOnce({ _sum: { grossAmount: '500.00' } })
+        .mockResolvedValueOnce({ _sum: { grossAmount: '120.00' } })
+        .mockResolvedValueOnce({ _sum: { grossAmount: '380.00' } });
+      merchantKycCount.mockResolvedValue(1);
+      orderCount.mockResolvedValue(1);
+      productCount.mockResolvedValueOnce(15).mockResolvedValueOnce(12);
+      userRoleCount.mockResolvedValue(3);
+      shopFindMany.mockResolvedValue([
+        {
+          id: 'shop-1',
+          shopName: 'Sunday Supply',
+          slug: 'sunday-supply',
+          logoUrl: null,
+          ratingAvg: 4.9,
+          reviewCount: 18,
+          createdAt: new Date(),
+          owner: {
+            id: 'u-1',
+            username: 'merchant',
+            displayName: 'Merchant User',
+            email: 'merchant@socmark.id',
+            status: AccountStatus.active,
+          },
+          _count: { products: 8, orders: 5 },
+        },
+      ]);
+      orderFindMany
+        .mockResolvedValueOnce([
+          {
+            id: 'ord-1',
+            orderNumber: 'SOC-1001',
+            status: OrderStatus.completed,
+            totalAmount: '120.00',
+            createdAt: new Date(),
+            buyer: { id: 'u-2', username: 'buyer', displayName: 'Buyer One' },
+            shop: { id: 'shop-1', shopName: 'Sunday Supply', slug: 'sunday-supply' },
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'ord-2',
+            orderNumber: 'SOC-1002',
+            status: OrderStatus.disputed,
+            totalAmount: '85.00',
+            createdAt: new Date(),
+            buyer: { id: 'u-2', username: 'buyer', displayName: 'Buyer One' },
+            shop: { id: 'shop-1', shopName: 'Sunday Supply', slug: 'sunday-supply' },
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            status: OrderStatus.completed,
+            totalAmount: '120.00',
+            createdAt: new Date(),
+          },
+        ]);
+
+      const overview = await service.getMasterOverview();
+
+      expect(overview.stats.totalProducts).toBe(15);
+      expect(overview.stats.activeProducts).toBe(12);
+      expect(overview.stats.totalCreators).toBe(3);
+      expect(overview.stats.heldEscrowVolume).toBe(120);
+      expect(overview.stats.releasedEscrowVolume).toBe(380);
+      expect(overview.revenueTrend).toHaveLength(7);
+      expect(overview.shops).toHaveLength(1);
+      expect(overview.shops[0].shopName).toBe('Sunday Supply');
+      expect(overview.disputedOrders).toHaveLength(1);
+      expect(overview.disputedOrders[0].orderNumber).toBe('SOC-1002');
     });
   });
 });

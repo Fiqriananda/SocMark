@@ -196,7 +196,7 @@ function CheckoutSummarySkeleton() {
 export default function CheckoutPage() {
   const router = useRouter();
   const { status: authStatus, user } = useAuth();
-  const { refreshCart, clearCart } = useCart();
+  const { hydrated: cartHydrated, cartCount, refreshCart, clearCart } = useCart();
 
   const submittingRef = useRef(false);
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -228,11 +228,17 @@ export default function CheckoutPage() {
   }, [showAddressModal]);
 
   const isAuthenticated = authStatus === "authenticated";
-  const canQueryApi = HAS_API && isAuthenticated;
+  const isEmptyCart =
+    isAuthenticated &&
+    cartHydrated &&
+    cartCount === 0 &&
+    !confirmedOrders;
+  const canQueryApi = HAS_API && isAuthenticated && cartHydrated && cartCount > 0;
   const previewRequestKey =
     canQueryApi && !confirmedOrders ? `${courier}:${paymentMethod}:${previewNonce}` : "";
   const previewLoading =
     authStatus === "loading" ||
+    (isAuthenticated && !cartHydrated && !confirmedOrders) ||
     (canQueryApi && !confirmedOrders && loadedPreviewKey !== previewRequestKey);
   const activePreview = canQueryApi ? preview : null;
 
@@ -452,7 +458,27 @@ export default function CheckoutPage() {
           </div>
         )}
 
-        {isConfirmed && confirmedOrders ? (
+        {isEmptyCart ? (
+          <section className="checkout-confirmation-card" aria-live="polite">
+            <div className="checkout-confirmation-header">
+              <div>
+                <h2>Keranjang Belanja Kosong</h2>
+                <p>
+                  Belum ada item di keranjang Anda untuk diproses ke pembayaran escrow.
+                  Pilih produk terlebih dahulu dari katalog atau feed SocMark.
+                </p>
+              </div>
+            </div>
+            <div className="checkout-confirmation-actions">
+              <Link href="/products" className="btn-primary">
+                Jelajahi Produk
+              </Link>
+              <Link href="/cart" className="checkout-link-btn">
+                Lihat Keranjang
+              </Link>
+            </div>
+          </section>
+        ) : isConfirmed && confirmedOrders ? (
           <section className="checkout-confirmation-card" aria-live="polite">
             <div className="checkout-confirmation-header">
               <div className="checkout-confirmation-icon" aria-hidden="true">

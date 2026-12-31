@@ -13,6 +13,28 @@ import { ReviewKycDto } from './dto/review-kyc.dto.js';
 import { UpdateUserRolesDto } from './dto/update-user-roles.dto.js';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto.js';
 
+const DAY_LABELS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+
+function toLocalDateKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function buildLast7DayBuckets(): Array<{ date: string; label: string }> {
+  const now = new Date();
+  const buckets: Array<{ date: string; label: string }> = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+    buckets.push({
+      date: toLocalDateKey(d),
+      label: `${DAY_LABELS[d.getDay()]} ${d.getDate()}`,
+    });
+  }
+  return buckets;
+}
+
 const SAFE_USER_SELECT = {
   id: true,
   username: true,
@@ -526,6 +548,172 @@ export class AdminService {
       totalEscrowVolume: Number(escrowAggregate._sum.grossAmount ?? 0),
       pendingKycCount,
       openDisputes,
+    };
+  }
+
+  async getMasterOverview() {
+    const baseStats = await this.getPlatformStats();
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setHours(0, 0, 0, 0);
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+
+    const [
+      totalProducts,
+      activeProducts,
+      totalCreators,
+      heldEscrow,
+      releasedEscrow,
+      shopsRaw,
+      recentOrdersRaw,
+      disputedOrdersRaw,
+      windowOrdersRaw,
+    ] = await Promise.all([
+      this.prisma.product.count(),
+      this.prisma.product.count({ where: { status: 'active' } }),
+      this.prisma.userRole.count({
+        where: { roleId: 'CONTENT_CREATOR', status: 'ACTIVE' },
+      }),
+      this.prisma.escrowTransaction.aggregate({
+        where: { paymentStatus: PaymentStatus.in_escrow },
+        _sum: { grossAmount: true },
+      }),
+      this.prisma.escrowTransaction.aggregate({
+        where: { paymentStatus: PaymentStatus.released_to_seller },
+        _sum: { grossAmount: true },
+      }),
+      this.prisma.shop.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 30,
+        include: {
+          owner: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              email: true,
+              status: true,
+            },
+          },
+          _count: {
+            select: {
+              products: true,
+              orders: true,
+            },
+          },
+        },
+      }),
+      this.prisma.order.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 12,
+        include: {
+          buyer: {
+            select: { id: true, username: true, displayName: true },
+          },
+          shop: {
+            select: { id: true, shopName: true, slug: true },
+          },
+        },
+      }),
+      this.prisma.order.findMany({
+        where: { status: OrderStatus.disputed },
+        orderBy: { updatedAt: 'desc' },
+        take: 20,
+        include: {
+          buyer: {
+            select: { id: true, username: true, displayName: true },
+          },
+          shop: {
+            select: { id: true, shopName: true, slug: true },
+          },
+        },
+      }),
+      this.prisma.order.findMany({
+        where: { createdAt: { gte: sevenDaysAgo } },
+        select: {
+          status: true,
+          totalAmount: true,
+          createdAt: true,
+        },
+      }),
+    ]);
+
+    const buckets = buildLast7DayBuckets();
+    const trendMap = new Map(
+      buckets.map((b) => [b.date, { date: b.date, label: b.label, revenueCents: 0, orders: 0 }]),
+    );
+
+    for (const ord of windowOrdersRaw) {
+      if (ord.status === OrderStatus.cancelled) continue;
+      const key = toLocalDateKey(ord.createdAt);
+      const bucket = trendMap.get(key);
+      if (bucket) {
+        bucket.revenueCents += Math.round(Number(ord.totalAmount ?? 0) * 100);
+        bucket.orders += 1;
+      }
+    }
+
+    const revenueTrend = buckets.map((b) => {
+      const row = trendMap.get(b.date);
+      return {
+        date: b.date,
+        label: b.label,
+        revenue: (row?.revenueCents ?? 0) / 100,
+        orders: row?.orders ?? 0,
+      };
+    });
+
+    const shops = shopsRaw.map((shop) => ({
+      id: shop.id,
+      shopName: shop.shopName,
+      slug: shop.slug,
+      logoUrl: shop.logoUrl,
+      ratingAvg: Number(shop.ratingAvg ?? 5),
+      reviewCount: shop.reviewCount ?? 0,
+      productsCount: shop._count.products,
+      ordersCount: shop._count.orders,
+      ownerName: shop.owner.displayName || shop.owner.username,
+      ownerUsername: shop.owner.username,
+      ownerEmail: shop.owner.email,
+      ownerStatus: shop.owner.status,
+      createdAt: shop.createdAt,
+    }));
+
+    const recentOrders = recentOrdersRaw.map((ord) => ({
+      id: ord.id,
+      orderNumber: ord.orderNumber,
+      status: ord.status,
+      totalAmount: Number(ord.totalAmount ?? 0),
+      shopName: ord.shop.shopName,
+      shopSlug: ord.shop.slug,
+      buyerName: ord.buyer.displayName || ord.buyer.username,
+      buyerUsername: ord.buyer.username,
+      createdAt: ord.createdAt,
+    }));
+
+    const disputedOrders = disputedOrdersRaw.map((ord) => ({
+      id: ord.id,
+      orderNumber: ord.orderNumber,
+      status: ord.status,
+      totalAmount: Number(ord.totalAmount ?? 0),
+      shopName: ord.shop.shopName,
+      buyerName: ord.buyer.displayName || ord.buyer.username,
+      buyerUsername: ord.buyer.username,
+      createdAt: ord.createdAt,
+    }));
+
+    return {
+      stats: {
+        ...baseStats,
+        totalProducts,
+        activeProducts,
+        totalCreators,
+        heldEscrowVolume: Number(heldEscrow._sum.grossAmount ?? 0),
+        releasedEscrowVolume: Number(releasedEscrow._sum.grossAmount ?? 0),
+      },
+      revenueTrend,
+      shops,
+      recentOrders,
+      disputedOrders,
     };
   }
 }
