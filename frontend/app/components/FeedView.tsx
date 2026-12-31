@@ -762,9 +762,8 @@ export default function FeedView() {
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef<() => void>(() => {});
 
-  const canCreatePost = status === "authenticated" && canCreate(activeRole);
-  const composerRole: "creator" | "merchant" =
-    activeRole === "merchant" ? "merchant" : "creator";
+  const canCreatePost = status === "authenticated";
+  const canTagProducts = status === "authenticated" && canCreate(activeRole);
   const followingNeedsLogin = feedType === "following" && status === "guest";
   const ownName = user?.displayName || user?.username || "Kamu";
 
@@ -775,7 +774,7 @@ export default function FeedView() {
   }, [toastMessage]);
 
   useEffect(() => {
-    if (!canCreatePost || typeof window === "undefined") return;
+    if (!canTagProducts || typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const promoteId = params.get("promoteProduct")?.trim();
     if (!promoteId) return;
@@ -799,7 +798,7 @@ export default function FeedView() {
     return () => {
       cancelled = true;
     };
-  }, [canCreatePost]);
+  }, [canTagProducts]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1362,8 +1361,8 @@ export default function FeedView() {
 
       {composerOpen && canCreatePost && (
         <CreatePostModal
-          activeRole={composerRole}
-          initialProduct={initialTagProduct}
+          activeRole={activeRole}
+          initialProduct={canTagProducts ? initialTagProduct : null}
           onClose={handleCloseCreateModal}
           onCreated={handlePostCreated}
         />

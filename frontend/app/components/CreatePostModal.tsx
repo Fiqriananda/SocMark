@@ -19,6 +19,7 @@ import {
   type CreatePostProductTagInput,
   type PostMediaType,
 } from "../lib/feedApi";
+import { canCreate, type ActiveRole } from "../lib/roles";
 import "./create-post-modal.css";
 
 const MAX_TAGGED_PRODUCTS = 5;
@@ -41,8 +42,8 @@ const DEFAULT_PIN_COORDS: { x: number; y: number }[] = [
 interface DraftTag {
   product: CatalogProductSummary;
   variantId: string;
-  coordinateX: number;
-  coordinateY: number;
+  coordinateX: string;
+  coordinateY: string;
   timeStartSec: string;
   timeEndSec: string;
 }
@@ -55,7 +56,7 @@ interface FieldErrors {
 }
 
 export interface CreatePostModalProps {
-  activeRole: "creator" | "merchant";
+  activeRole: ActiveRole;
   initialProduct?: CatalogProductSummary | null;
   onClose: () => void;
   onCreated: (postId: string) => void;
@@ -70,6 +71,22 @@ function isValidHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isValidPromotedThumbnail(url?: string | null): url is string {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!isValidHttpUrl(trimmed)) return false;
+  if (trimmed.includes("storage.socmark.id")) return false;
+  if (trimmed === FALLBACK_IMAGE) return false;
+  return true;
+}
+
+function parseCoord(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function clampCoord(value: number): number {
@@ -102,9 +119,16 @@ export default function CreatePostModal({
   onClose,
   onCreated,
 }: CreatePostModalProps) {
+  const canTagProducts = canCreate(activeRole);
+  const promotedProduct = canTagProducts ? initialProduct : null;
+
   const [caption, setCaption] = useState("");
   const [mediaType, setMediaType] = useState<PostMediaType>("IMAGE");
-  const [mediaUrl, setMediaUrl] = useState("");
+  const [mediaUrl, setMediaUrl] = useState(() =>
+    promotedProduct && isValidPromotedThumbnail(promotedProduct.thumbnail)
+      ? promotedProduct.thumbnail.trim()
+      : "",
+  );
   const [thumbnailUrl, setThumbnailUrl] = useState("");
   const [duration, setDuration] = useState("");
 
@@ -115,13 +139,13 @@ export default function CreatePostModal({
   const [catalogError, setCatalogError] = useState("");
 
   const [selectedTags, setSelectedTags] = useState<DraftTag[]>(() =>
-    initialProduct
+    promotedProduct
       ? [
           {
-            product: initialProduct,
+            product: promotedProduct,
             variantId: "",
-            coordinateX: 50,
-            coordinateY: 50,
+            coordinateX: "50",
+            coordinateY: "50",
             timeStartSec: "",
             timeEndSec: "",
           },
@@ -129,7 +153,7 @@ export default function CreatePostModal({
       : [],
   );
   const [activePinProductId, setActivePinProductId] = useState<string | null>(
-    initialProduct?.id ?? null,
+    promotedProduct?.id ?? null,
   );
 
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
@@ -141,11 +165,18 @@ export default function CreatePostModal({
   const captionRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
+    const previousActive =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     captionRef.current?.focus();
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = previousOverflow;
+      if (previousActive && previousActive.isConnected) {
+        previousActive.focus();
+      }
     };
   }, []);
 
@@ -160,7 +191,7 @@ export default function CreatePostModal({
   }, [onClose, submitting]);
 
   useEffect(() => {
-    if (!tagsOpen) return;
+    if (!canTagProducts || !tagsOpen) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       setCatalogLoading(true);
@@ -184,7 +215,7 @@ export default function CreatePostModal({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [tagsOpen, productQuery]);
+  }, [canTagProducts, tagsOpen, productQuery]);
 
   const trimmedMedia = mediaUrl.trim();
   const trimmedThumb = thumbnailUrl.trim();
@@ -195,11 +226,13 @@ export default function CreatePostModal({
       : "";
   const previewFailed = Boolean(previewUrl) && failedPreviewUrl === previewUrl;
 
+  const activeTags = canTagProducts ? selectedTags : [];
   const activePinId =
+    canTagProducts &&
     activePinProductId &&
-    selectedTags.some((tag) => tag.product.id === activePinProductId)
+    activeTags.some((tag) => tag.product.id === activePinProductId)
       ? activePinProductId
-      : (selectedTags[0]?.product.id ?? null);
+      : (activeTags[0]?.product.id ?? null);
 
   const clearFieldError = (key: keyof FieldErrors) => {
     setFieldErrors((prev) => {
@@ -211,41 +244,44 @@ export default function CreatePostModal({
   };
 
   const toggleProductTag = (product: CatalogProductSummary) => {
-    setSelectedTags((prev) => {
-      const exists = prev.some((tag) => tag.product.id === product.id);
-      if (exists) {
-        const next = prev.filter((tag) => tag.product.id !== product.id);
-        if (activePinProductId === product.id) {
-          setActivePinProductId(next[0]?.product.id ?? null);
-        }
-        return next;
+    if (!canTagProducts) return;
+    const exists = selectedTags.some((tag) => tag.product.id === product.id);
+    if (exists) {
+      const nextTags = selectedTags.filter((tag) => tag.product.id !== product.id);
+      setSelectedTags(nextTags);
+      if (activePinProductId === product.id) {
+        setActivePinProductId(nextTags[0]?.product.id ?? null);
       }
-      if (prev.length >= MAX_TAGGED_PRODUCTS) return prev;
-      const coord = DEFAULT_PIN_COORDS[prev.length] ?? { x: 50, y: 50 };
-      setActivePinProductId(product.id);
       clearFieldError("tags");
-      return [
-        ...prev,
-        {
-          product,
-          variantId: "",
-          coordinateX: coord.x,
-          coordinateY: coord.y,
-          timeStartSec: "",
-          timeEndSec: "",
-        },
-      ];
-    });
+      return;
+    }
+
+    if (selectedTags.length >= MAX_TAGGED_PRODUCTS) return;
+    const coord = DEFAULT_PIN_COORDS[selectedTags.length] ?? { x: 50, y: 50 };
+    const nextTags: DraftTag[] = [
+      ...selectedTags,
+      {
+        product,
+        variantId: "",
+        coordinateX: String(coord.x),
+        coordinateY: String(coord.y),
+        timeStartSec: "",
+        timeEndSec: "",
+      },
+    ];
+    setSelectedTags(nextTags);
+    setActivePinProductId(product.id);
+    clearFieldError("tags");
   };
 
   const removeTag = (productId: string) => {
-    setSelectedTags((prev) => {
-      const next = prev.filter((tag) => tag.product.id !== productId);
-      if (activePinProductId === productId) {
-        setActivePinProductId(next[0]?.product.id ?? null);
-      }
-      return next;
-    });
+    if (!canTagProducts) return;
+    const nextTags = selectedTags.filter((tag) => tag.product.id !== productId);
+    setSelectedTags(nextTags);
+    if (activePinProductId === productId) {
+      setActivePinProductId(nextTags[0]?.product.id ?? null);
+    }
+    clearFieldError("tags");
   };
 
   const updateTag = (productId: string, patch: Partial<DraftTag>) => {
@@ -256,13 +292,28 @@ export default function CreatePostModal({
     );
   };
 
+  const handleCoordBlur = (
+    productId: string,
+    axis: "coordinateX" | "coordinateY",
+    raw: string,
+  ) => {
+    const parsed = parseCoord(raw);
+    if (parsed !== null) {
+      updateTag(productId, { [axis]: String(clampCoord(parsed)) });
+    }
+  };
+
   const handlePreviewClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!activePinId || !previewUrl || previewFailed) return;
+    if (!canTagProducts || !activePinId || !previewUrl || previewFailed) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const x = clampCoord(((event.clientX - rect.left) / rect.width) * 100);
     const y = clampCoord(((event.clientY - rect.top) / rect.height) * 100);
-    updateTag(activePinId, { coordinateX: x, coordinateY: y });
+    updateTag(activePinId, {
+      coordinateX: String(x),
+      coordinateY: String(y),
+    });
+    clearFieldError("tags");
   };
 
   const validate = (): FieldErrors => {
@@ -288,36 +339,48 @@ export default function CreatePostModal({
       }
     }
 
-    for (const tag of selectedTags) {
-      if (
-        !Number.isFinite(tag.coordinateX) ||
-        tag.coordinateX < 0 ||
-        tag.coordinateX > 100 ||
-        !Number.isFinite(tag.coordinateY) ||
-        tag.coordinateY < 0 ||
-        tag.coordinateY > 100
-      ) {
-        errors.tags = "Koordinat X dan Y setiap pin harus berada pada 0 hingga 100%.";
-        break;
-      }
-      if (mediaType === "VIDEO") {
-        const startVal = tag.timeStartSec.trim();
-        const endVal = tag.timeEndSec.trim();
-        if (startVal !== "" && (!Number.isFinite(Number(startVal)) || Number(startVal) < 0)) {
-          errors.tags = "Waktu mulai pin harus berupa angka 0 atau lebih.";
-          break;
-        }
-        if (endVal !== "" && (!Number.isFinite(Number(endVal)) || Number(endVal) < 0)) {
-          errors.tags = "Waktu selesai pin harus berupa angka 0 atau lebih.";
-          break;
-        }
+    if (canTagProducts) {
+      for (const tag of activeTags) {
+        const parsedX = parseCoord(tag.coordinateX);
+        const parsedY = parseCoord(tag.coordinateY);
         if (
-          startVal !== "" &&
-          endVal !== "" &&
-          Number(endVal) < Number(startVal)
+          parsedX === null ||
+          parsedX < 0 ||
+          parsedX > 100 ||
+          parsedY === null ||
+          parsedY < 0 ||
+          parsedY > 100
         ) {
-          errors.tags = "Waktu selesai pin tidak boleh lebih kecil dari waktu mulai.";
+          errors.tags =
+            "Koordinat X dan Y setiap pin wajib berupa angka 0 hingga 100%.";
           break;
+        }
+        if (mediaType === "VIDEO") {
+          const startVal = tag.timeStartSec.trim();
+          const endVal = tag.timeEndSec.trim();
+          if (
+            startVal !== "" &&
+            (!Number.isFinite(Number(startVal)) || Number(startVal) < 0)
+          ) {
+            errors.tags = "Waktu mulai pin harus berupa angka 0 atau lebih.";
+            break;
+          }
+          if (
+            endVal !== "" &&
+            (!Number.isFinite(Number(endVal)) || Number(endVal) < 0)
+          ) {
+            errors.tags = "Waktu selesai pin harus berupa angka 0 atau lebih.";
+            break;
+          }
+          if (
+            startVal !== "" &&
+            endVal !== "" &&
+            Number(endVal) < Number(startVal)
+          ) {
+            errors.tags =
+              "Waktu selesai pin tidak boleh lebih kecil dari waktu mulai.";
+            break;
+          }
         }
       }
     }
@@ -343,12 +406,14 @@ export default function CreatePostModal({
     setSubmitting(true);
 
     const productTags: CreatePostProductTagInput[] | undefined =
-      selectedTags.length > 0
-        ? selectedTags.map((tag) => {
+      canTagProducts && activeTags.length > 0
+        ? activeTags.map((tag) => {
+            const parsedX = parseCoord(tag.coordinateX) ?? 50;
+            const parsedY = parseCoord(tag.coordinateY) ?? 50;
             const payloadTag: CreatePostProductTagInput = {
               productId: tag.product.id,
-              coordinateX: clampCoord(tag.coordinateX),
-              coordinateY: clampCoord(tag.coordinateY),
+              coordinateX: clampCoord(parsedX),
+              coordinateY: clampCoord(parsedY),
             };
             if (tag.variantId) payloadTag.variantId = tag.variantId;
             if (mediaType === "VIDEO") {
@@ -381,7 +446,9 @@ export default function CreatePostModal({
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 403) {
         setSubmitError(
-          `Akses ditolak (403): pastikan Anda aktif dalam Creator Mode atau Merchant Mode untuk menerbitkan postingan ini. ${caught.message}`,
+          canTagProducts
+            ? `Akses ditolak (403): pastikan Anda aktif dalam Creator Mode atau Merchant Mode untuk menerbitkan postingan ini. ${caught.message}`
+            : `Akses ditolak (403): akun Anda tidak memiliki izin untuk aksi ini. ${caught.message}`,
         );
       } else if (caught instanceof ApiError && caught.status === 400) {
         setSubmitError(
@@ -401,13 +468,17 @@ export default function CreatePostModal({
   };
 
   const roleBadgeLabel =
-    activeRole === "merchant" ? "Merchant Mode" : "Creator Mode";
+    activeRole === "merchant"
+      ? "Merchant Mode"
+      : activeRole === "creator"
+        ? "Creator Mode"
+        : "Buyer Mode";
 
   return (
     <div
       className="cpm-backdrop"
       role="presentation"
-      onClick={(event) => {
+      onMouseDown={(event) => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
         }
@@ -423,10 +494,12 @@ export default function CreatePostModal({
         <header className="cpm-header">
           <div className="cpm-title-group">
             <h2 id="cpm-title" className="cpm-title">
-              Create Shoppable Post
+              {canTagProducts ? "Create Shoppable Post" : "Create Post"}
             </h2>
             <p id="cpm-subtitle" className="cpm-subtitle">
-              Publikasikan konten baru ke feed lengkap dengan pin produk interaktif.
+              {canTagProducts
+                ? "Publikasikan konten baru ke feed lengkap dengan pin produk interaktif."
+                : "Bagikan foto, video, atau carousel baru ke feed SocMark."}
             </p>
             <span className={`cpm-role-chip ${activeRole}`}>
               {roleBadgeLabel}
@@ -483,7 +556,11 @@ export default function CreatePostModal({
                     ref={captionRef}
                     id="cpm-caption"
                     className="cpm-textarea"
-                    placeholder="Bagikan cerita produk, tips gaya, atau tambahkan #hashtag..."
+                    placeholder={
+                      canTagProducts
+                        ? "Bagikan cerita produk, tips gaya, atau tambahkan #hashtag..."
+                        : "Bagikan cerita foto, ulasan, atau tambahkan #hashtag..."
+                    }
                     maxLength={MAX_CAPTION_LENGTH}
                     value={caption}
                     onChange={(event) => setCaption(event.target.value)}
@@ -579,7 +656,7 @@ export default function CreatePostModal({
                   ) : (
                     <p className="cpm-hint">
                       {mediaType === "VIDEO"
-                        ? "Wajib untuk sampul video. Digunakan juga untuk pratinjau penempatan pin."
+                        ? "Wajib untuk sampul video."
                         : "Opsional. Bila kosong, otomatis menggunakan Media URL."}
                     </p>
                   )}
@@ -618,19 +695,22 @@ export default function CreatePostModal({
                 <div className="cpm-preview-card">
                   <div className="cpm-label-row">
                     <span className="cpm-label">Live Preview</span>
-                    {selectedTags.length > 0 && (
+                    {canTagProducts && activeTags.length > 0 && (
                       <span className="cpm-char-count">
-                        Pin aktif: #{selectedTags.findIndex((t) => t.product.id === activePinId) + 1}
+                        Pin aktif: #{activeTags.findIndex((t) => t.product.id === activePinId) + 1}
                       </span>
                     )}
                   </div>
                   <div
                     className={`cpm-preview-stage ${
-                      previewUrl && !previewFailed && selectedTags.length > 0
+                      canTagProducts &&
+                      previewUrl &&
+                      !previewFailed &&
+                      activeTags.length > 0
                         ? "interactive"
                         : ""
                     }`}
-                    onClick={handlePreviewClick}
+                    onClick={canTagProducts ? handlePreviewClick : undefined}
                     role="presentation"
                   >
                     {previewUrl && !previewFailed ? (
@@ -642,29 +722,36 @@ export default function CreatePostModal({
                           className="cpm-preview-img"
                           onError={() => setFailedPreviewUrl(previewUrl)}
                         />
-                        {selectedTags.map((tag, index) => {
-                          const isActive = tag.product.id === activePinId;
-                          return (
-                            <button
-                              key={tag.product.id}
-                              type="button"
-                              className={`cpm-pin ${isActive ? "active" : ""}`}
-                              style={{
-                                left: `${tag.coordinateX}%`,
-                                top: `${tag.coordinateY}%`,
-                              }}
-                              aria-label={`Pilih pin ${index + 1}: ${tag.product.title} (${tag.coordinateX}%, ${tag.coordinateY}%)`}
-                              aria-pressed={isActive}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setActivePinProductId(tag.product.id);
-                              }}
-                            >
-                              {index + 1}
-                            </button>
-                          );
-                        })}
-                        {selectedTags.length > 0 && (
+                        {canTagProducts &&
+                          activeTags.map((tag, index) => {
+                            const isActive = tag.product.id === activePinId;
+                            const parsedX = parseCoord(tag.coordinateX);
+                            const parsedY = parseCoord(tag.coordinateY);
+                            const visualX =
+                              parsedX !== null ? clampCoord(parsedX) : 50;
+                            const visualY =
+                              parsedY !== null ? clampCoord(parsedY) : 50;
+                            return (
+                              <button
+                                key={tag.product.id}
+                                type="button"
+                                className={`cpm-pin ${isActive ? "active" : ""}`}
+                                style={{
+                                  left: `${visualX}%`,
+                                  top: `${visualY}%`,
+                                }}
+                                aria-label={`Pilih pin ${index + 1}: ${tag.product.title} (${visualX}%, ${visualY}%)`}
+                                aria-pressed={isActive}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setActivePinProductId(tag.product.id);
+                                }}
+                              >
+                                {index + 1}
+                              </button>
+                            );
+                          })}
+                        {canTagProducts && activeTags.length > 0 && (
                           <span className="cpm-preview-hint">
                             Klik gambar untuk memindahkan pin aktif
                           </span>
@@ -708,313 +795,331 @@ export default function CreatePostModal({
                   </div>
                 </div>
 
-                {/* Optional Product Tagging Section */}
-                <div className="cpm-tags-section">
-                  <button
-                    type="button"
-                    className="cpm-tags-toggle"
-                    aria-expanded={tagsOpen}
-                    onClick={() => setTagsOpen((prev) => !prev)}
-                  >
-                    <span className="cpm-tags-toggle-left">
+                {/* Product Tagging gated strictly to Creator & Merchant */}
+                {canTagProducts ? (
+                  <div className="cpm-tags-section">
+                    <button
+                      type="button"
+                      className="cpm-tags-toggle"
+                      aria-expanded={tagsOpen}
+                      onClick={() => setTagsOpen((prev) => !prev)}
+                    >
+                      <span className="cpm-tags-toggle-left">
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                          <line x1="7" y1="7" x2="7.01" y2="7" />
+                        </svg>
+                        <span>Tag Products (Opsional)</span>
+                        {activeTags.length > 0 && (
+                          <span className="cpm-tags-count">
+                            {activeTags.length}/{MAX_TAGGED_PRODUCTS}
+                          </span>
+                        )}
+                      </span>
                       <svg
                         width="16"
                         height="16"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="2.1"
+                        strokeWidth="2.2"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         aria-hidden="true"
+                        style={{
+                          transform: tagsOpen ? "rotate(180deg)" : "none",
+                          transition: "transform 0.15s ease",
+                        }}
                       >
-                        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
-                        <line x1="7" y1="7" x2="7.01" y2="7" />
+                        <path d="m6 9 6 6 6-6" />
                       </svg>
-                      <span>Tag Products (Opsional)</span>
-                      {selectedTags.length > 0 && (
-                        <span className="cpm-tags-count">
-                          {selectedTags.length}/{MAX_TAGGED_PRODUCTS}
-                        </span>
-                      )}
-                    </span>
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      style={{
-                        transform: tagsOpen ? "rotate(180deg)" : "none",
-                        transition: "transform 0.15s ease",
-                      }}
-                    >
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </button>
+                    </button>
 
-                  {tagsOpen && (
-                    <div className="cpm-tags-content">
-                      <div className="cpm-field">
-                        <label className="cpm-label" htmlFor="cpm-product-search">
-                          Cari produk aktif (maks. {MAX_TAGGED_PRODUCTS})
-                        </label>
-                        <input
-                          id="cpm-product-search"
-                          type="search"
-                          className="cpm-input"
-                          placeholder="Ketik nama produk..."
-                          value={productQuery}
-                          onChange={(event) => setProductQuery(event.target.value)}
-                        />
-                      </div>
+                    {tagsOpen && (
+                      <div className="cpm-tags-content">
+                        <div className="cpm-field">
+                          <label className="cpm-label" htmlFor="cpm-product-search">
+                            Cari produk aktif (maks. {MAX_TAGGED_PRODUCTS})
+                          </label>
+                          <input
+                            id="cpm-product-search"
+                            type="search"
+                            className="cpm-input"
+                            placeholder="Ketik nama produk..."
+                            value={productQuery}
+                            onChange={(event) => setProductQuery(event.target.value)}
+                          />
+                        </div>
 
-                      {fieldErrors.tags && (
-                        <p className="cpm-field-error" role="alert">
-                          {fieldErrors.tags}
-                        </p>
-                      )}
-
-                      <div className="cpm-picker-list" aria-live="polite">
-                        {catalogLoading && (
-                          <p className="cpm-state-note">Memuat produk aktif...</p>
+                        {fieldErrors.tags && (
+                          <p className="cpm-field-error" role="alert">
+                            {fieldErrors.tags}
+                          </p>
                         )}
-                        {!catalogLoading && catalogError && (
-                          <p className="cpm-state-note error">{catalogError}</p>
-                        )}
-                        {!catalogLoading &&
-                          !catalogError &&
-                          catalogProducts.length === 0 && (
-                            <p className="cpm-state-note">
-                              Tidak ada produk aktif ditemukan.
-                            </p>
+
+                        <div className="cpm-picker-list" aria-live="polite">
+                          {catalogLoading && (
+                            <p className="cpm-state-note">Memuat produk aktif...</p>
                           )}
-                        {!catalogLoading &&
-                          !catalogError &&
-                          catalogProducts.map((product) => {
-                            const picked = selectedTags.some(
-                              (tag) => tag.product.id === product.id,
-                            );
-                            const disabled =
-                              !picked &&
-                              selectedTags.length >= MAX_TAGGED_PRODUCTS;
-                            return (
-                              <button
-                                key={product.id}
-                                type="button"
-                                className={`cpm-picker-item ${picked ? "picked" : ""}`}
-                                aria-pressed={picked}
-                                disabled={disabled}
-                                onClick={() => toggleProductTag(product)}
-                              >
-                                <ProductMiniThumb
-                                  src={product.thumbnail}
-                                  alt={product.title}
-                                />
-                                <span className="cpm-picker-meta">
-                                  <span className="cpm-picker-title">
-                                    {product.title}
-                                  </span>
-                                  <span className="cpm-picker-sub">
-                                    {product.storeName} - {formatPrice(product.basePrice)}
-                                  </span>
-                                </span>
-                                <span className="cpm-picker-badge">
-                                  {picked ? "Terpilih" : "Tautkan"}
-                                </span>
-                              </button>
-                            );
-                          })}
-                      </div>
-
-                      {selectedTags.length > 0 && (
-                        <div className="cpm-selected-list">
-                          {selectedTags.map((tag, index) => {
-                            const isActive = tag.product.id === activePinId;
-                            return (
-                              <div
-                                key={tag.product.id}
-                                className={`cpm-selected-card ${isActive ? "active" : ""}`}
-                              >
-                                <div className="cpm-selected-head">
-                                  <button
-                                    type="button"
-                                    className="cpm-selected-index"
-                                    aria-label={`Atur posisi pin ${index + 1}`}
-                                    aria-pressed={isActive}
-                                    onClick={() => setActivePinProductId(tag.product.id)}
-                                  >
-                                    {index + 1}
-                                  </button>
+                          {!catalogLoading && catalogError && (
+                            <p className="cpm-state-note error">{catalogError}</p>
+                          )}
+                          {!catalogLoading &&
+                            !catalogError &&
+                            catalogProducts.length === 0 && (
+                              <p className="cpm-state-note">
+                                Tidak ada produk aktif ditemukan.
+                              </p>
+                            )}
+                          {!catalogLoading &&
+                            !catalogError &&
+                            catalogProducts.map((product) => {
+                              const picked = activeTags.some(
+                                (tag) => tag.product.id === product.id,
+                              );
+                              const disabled =
+                                !picked &&
+                                activeTags.length >= MAX_TAGGED_PRODUCTS;
+                              return (
+                                <button
+                                  key={product.id}
+                                  type="button"
+                                  className={`cpm-picker-item ${picked ? "picked" : ""}`}
+                                  aria-pressed={picked}
+                                  disabled={disabled}
+                                  onClick={() => toggleProductTag(product)}
+                                >
                                   <ProductMiniThumb
-                                    src={tag.product.thumbnail}
-                                    alt={tag.product.title}
+                                    src={product.thumbnail}
+                                    alt={product.title}
                                   />
-                                  <div className="cpm-picker-meta">
+                                  <span className="cpm-picker-meta">
                                     <span className="cpm-picker-title">
-                                      {tag.product.title}
+                                      {product.title}
                                     </span>
                                     <span className="cpm-picker-sub">
-                                      {formatPrice(tag.product.basePrice)}
+                                      {product.storeName} - {formatPrice(product.basePrice)}
                                     </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    className="cpm-selected-remove"
-                                    aria-label={`Hapus tag ${tag.product.title}`}
-                                    onClick={() => removeTag(tag.product.id)}
-                                  >
-                                    <svg
-                                      width="14"
-                                      height="14"
-                                      viewBox="0 0 24 24"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="2.2"
-                                      strokeLinecap="round"
-                                      aria-hidden="true"
+                                  </span>
+                                  <span className="cpm-picker-badge">
+                                    {picked ? "Terpilih" : "Tautkan"}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                        </div>
+
+                        {activeTags.length > 0 && (
+                          <div className="cpm-selected-list">
+                            {activeTags.map((tag, index) => {
+                              const isActive = tag.product.id === activePinId;
+                              return (
+                                <div
+                                  key={tag.product.id}
+                                  className={`cpm-selected-card ${isActive ? "active" : ""}`}
+                                >
+                                  <div className="cpm-selected-head">
+                                    <button
+                                      type="button"
+                                      className="cpm-selected-index"
+                                      aria-label={`Atur posisi pin ${index + 1}`}
+                                      aria-pressed={isActive}
+                                      onClick={() => setActivePinProductId(tag.product.id)}
                                     >
-                                      <path d="M18 6 6 18M6 6l12 12" />
-                                    </svg>
-                                  </button>
-                                </div>
-
-                                <div className="cpm-coord-row">
-                                  <div className="cpm-coord-field">
-                                    <label htmlFor={`cpm-x-${tag.product.id}`}>
-                                      Coordinate X (%)
-                                    </label>
-                                    <input
-                                      id={`cpm-x-${tag.product.id}`}
-                                      type="number"
-                                      min="0"
-                                      max="100"
-                                      step="0.5"
-                                      className="cpm-coord-input"
-                                      value={tag.coordinateX}
-                                      onFocus={() => setActivePinProductId(tag.product.id)}
-                                      onChange={(event) => {
-                                        const val = Number(event.target.value);
-                                        updateTag(tag.product.id, {
-                                          coordinateX: Number.isFinite(val)
-                                            ? clampCoord(val)
-                                            : 0,
-                                        });
-                                        clearFieldError("tags");
-                                      }}
+                                      <span className="cpm-selected-index-dot">
+                                        {index + 1}
+                                      </span>
+                                    </button>
+                                    <ProductMiniThumb
+                                      src={tag.product.thumbnail}
+                                      alt={tag.product.title}
                                     />
-                                  </div>
-                                  <div className="cpm-coord-field">
-                                    <label htmlFor={`cpm-y-${tag.product.id}`}>
-                                      Coordinate Y (%)
-                                    </label>
-                                    <input
-                                      id={`cpm-y-${tag.product.id}`}
-                                      type="number"
-                                      min="0"
-                                      max="100"
-                                      step="0.5"
-                                      className="cpm-coord-input"
-                                      value={tag.coordinateY}
-                                      onFocus={() => setActivePinProductId(tag.product.id)}
-                                      onChange={(event) => {
-                                        const val = Number(event.target.value);
-                                        updateTag(tag.product.id, {
-                                          coordinateY: Number.isFinite(val)
-                                            ? clampCoord(val)
-                                            : 0,
-                                        });
-                                        clearFieldError("tags");
-                                      }}
-                                    />
-                                  </div>
-                                </div>
-
-                                {tag.product.variants &&
-                                  tag.product.variants.length > 0 && (
-                                    <div className="cpm-coord-field">
-                                      <label htmlFor={`cpm-var-${tag.product.id}`}>
-                                        Varian (opsional)
-                                      </label>
-                                      <select
-                                        id={`cpm-var-${tag.product.id}`}
-                                        className="cpm-coord-input"
-                                        value={tag.variantId}
-                                        onChange={(event) =>
-                                          updateTag(tag.product.id, {
-                                            variantId: event.target.value,
-                                          })
-                                        }
-                                      >
-                                        <option value="">Semua varian</option>
-                                        {tag.product.variants.map((variant) => (
-                                          <option
-                                            key={variant.id}
-                                            value={variant.id}
-                                          >
-                                            {variant.name} (Stok {variant.stock})
-                                          </option>
-                                        ))}
-                                      </select>
+                                    <div className="cpm-picker-meta">
+                                      <span className="cpm-picker-title">
+                                        {tag.product.title}
+                                      </span>
+                                      <span className="cpm-picker-sub">
+                                        {formatPrice(tag.product.basePrice)}
+                                      </span>
                                     </div>
-                                  )}
+                                    <button
+                                      type="button"
+                                      className="cpm-selected-remove"
+                                      aria-label={`Hapus tag ${tag.product.title}`}
+                                      onClick={() => removeTag(tag.product.id)}
+                                    >
+                                      <svg
+                                        width="16"
+                                        height="16"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2.2"
+                                        strokeLinecap="round"
+                                        aria-hidden="true"
+                                      >
+                                        <path d="M18 6 6 18M6 6l12 12" />
+                                      </svg>
+                                    </button>
+                                  </div>
 
-                                {mediaType === "VIDEO" && (
                                   <div className="cpm-coord-row">
                                     <div className="cpm-coord-field">
-                                      <label htmlFor={`cpm-ts-${tag.product.id}`}>
-                                        Mulai (dtk)
+                                      <label htmlFor={`cpm-x-${tag.product.id}`}>
+                                        Coordinate X (%)
                                       </label>
                                       <input
-                                        id={`cpm-ts-${tag.product.id}`}
+                                        id={`cpm-x-${tag.product.id}`}
                                         type="number"
+                                        inputMode="decimal"
                                         min="0"
+                                        max="100"
                                         step="0.5"
                                         className="cpm-coord-input"
-                                        placeholder="0"
-                                        value={tag.timeStartSec}
+                                        value={tag.coordinateX}
+                                        onFocus={() => setActivePinProductId(tag.product.id)}
                                         onChange={(event) => {
                                           updateTag(tag.product.id, {
-                                            timeStartSec: event.target.value,
+                                            coordinateX: event.target.value,
                                           });
                                           clearFieldError("tags");
                                         }}
+                                        onBlur={(event) =>
+                                          handleCoordBlur(
+                                            tag.product.id,
+                                            "coordinateX",
+                                            event.target.value,
+                                          )
+                                        }
                                       />
                                     </div>
                                     <div className="cpm-coord-field">
-                                      <label htmlFor={`cpm-te-${tag.product.id}`}>
-                                        Selesai (dtk)
+                                      <label htmlFor={`cpm-y-${tag.product.id}`}>
+                                        Coordinate Y (%)
                                       </label>
                                       <input
-                                        id={`cpm-te-${tag.product.id}`}
+                                        id={`cpm-y-${tag.product.id}`}
                                         type="number"
+                                        inputMode="decimal"
                                         min="0"
+                                        max="100"
                                         step="0.5"
                                         className="cpm-coord-input"
-                                        placeholder="Penuh"
-                                        value={tag.timeEndSec}
+                                        value={tag.coordinateY}
+                                        onFocus={() => setActivePinProductId(tag.product.id)}
                                         onChange={(event) => {
                                           updateTag(tag.product.id, {
-                                            timeEndSec: event.target.value,
+                                            coordinateY: event.target.value,
                                           });
                                           clearFieldError("tags");
                                         }}
+                                        onBlur={(event) =>
+                                          handleCoordBlur(
+                                            tag.product.id,
+                                            "coordinateY",
+                                            event.target.value,
+                                          )
+                                        }
                                       />
                                     </div>
                                   </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+
+                                  {tag.product.variants &&
+                                    tag.product.variants.length > 0 && (
+                                      <div className="cpm-coord-field">
+                                        <label htmlFor={`cpm-var-${tag.product.id}`}>
+                                          Varian (opsional)
+                                        </label>
+                                        <select
+                                          id={`cpm-var-${tag.product.id}`}
+                                          className="cpm-coord-input"
+                                          value={tag.variantId}
+                                          onChange={(event) =>
+                                            updateTag(tag.product.id, {
+                                              variantId: event.target.value,
+                                            })
+                                          }
+                                        >
+                                          <option value="">Semua varian</option>
+                                          {tag.product.variants.map((variant) => (
+                                            <option
+                                              key={variant.id}
+                                              value={variant.id}
+                                            >
+                                              {variant.name} (Stok {variant.stock})
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
+
+                                  {mediaType === "VIDEO" && (
+                                    <div className="cpm-coord-row">
+                                      <div className="cpm-coord-field">
+                                        <label htmlFor={`cpm-ts-${tag.product.id}`}>
+                                          Mulai (dtk)
+                                        </label>
+                                        <input
+                                          id={`cpm-ts-${tag.product.id}`}
+                                          type="number"
+                                          min="0"
+                                          step="0.5"
+                                          className="cpm-coord-input"
+                                          placeholder="0"
+                                          value={tag.timeStartSec}
+                                          onChange={(event) => {
+                                            updateTag(tag.product.id, {
+                                              timeStartSec: event.target.value,
+                                            });
+                                            clearFieldError("tags");
+                                          }}
+                                        />
+                                      </div>
+                                      <div className="cpm-coord-field">
+                                        <label htmlFor={`cpm-te-${tag.product.id}`}>
+                                          Selesai (dtk)
+                                        </label>
+                                        <input
+                                          id={`cpm-te-${tag.product.id}`}
+                                          type="number"
+                                          min="0"
+                                          step="0.5"
+                                          className="cpm-coord-input"
+                                          placeholder="Penuh"
+                                          value={tag.timeEndSec}
+                                          onChange={(event) => {
+                                            updateTag(tag.product.id, {
+                                              timeEndSec: event.target.value,
+                                            });
+                                            clearFieldError("tags");
+                                          }}
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="cpm-buyer-note">
+                    Fitur penautan pin produk (<strong>Tag Products</strong>) tersedia saat aktif di <strong>Creator Mode</strong> atau <strong>Merchant Mode</strong>.
+                  </div>
+                )}
               </div>
             </div>
           </div>

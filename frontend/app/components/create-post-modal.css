@@ -71,6 +71,12 @@
   font-weight: 700;
 }
 
+.cpm-role-chip.buyer {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
 .cpm-role-chip.creator {
   background: #f5f3ff;
   color: #6d28d9;
@@ -267,8 +273,8 @@
 
 .cpm-seg-btn {
   appearance: none;
-  min-height: 40px;
-  padding: 0.4rem 0.5rem;
+  min-height: 44px;
+  padding: 0.45rem 0.5rem;
   border: 0;
   border-radius: 0.6rem;
   background: transparent;
@@ -573,10 +579,26 @@
 }
 
 .cpm-selected-index {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -6px 0 -6px -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0.65rem;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cpm-selected-index-dot {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  border: 0;
   background: #0f172a;
   color: #ffffff;
   font-family: inherit;
@@ -585,11 +607,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
 }
 
-.cpm-selected-card.active .cpm-selected-index {
+.cpm-selected-card.active .cpm-selected-index-dot {
   background: #ea580c;
 }
 
@@ -597,10 +617,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   border: 1px solid #e2e8f0;
-  border-radius: 0.5rem;
+  border-radius: 0.65rem;
   background: #ffffff;
   color: #64748b;
   cursor: pointer;
@@ -622,7 +644,7 @@
 .cpm-coord-field {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: 0.25rem;
   min-width: 0;
 }
 
@@ -634,13 +656,13 @@
 
 .cpm-coord-input {
   width: 100%;
-  min-height: 38px;
-  padding: 0.35rem 0.6rem;
+  min-height: 44px;
+  padding: 0.45rem 0.65rem;
   border: 1px solid #cbd5e1;
-  border-radius: 0.55rem;
+  border-radius: 0.6rem;
   background: #f8fafc;
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   color: #0f172a;
   outline: none;
   font-variant-numeric: tabular-nums;
@@ -649,6 +671,16 @@
 .cpm-coord-input:focus {
   border-color: #ea580c;
   background: #ffffff;
+}
+
+.cpm-buyer-note {
+  padding: 0.8rem 0.95rem;
+  border-radius: 0.8rem;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 0.8rem;
+  line-height: 1.45;
 }
 
 .cpm-footer {
@@ -731,9 +763,12 @@
   border: 0;
   background: transparent;
   color: inherit;
-  width: 28px;
-  height: 28px;
-  border-radius: 0.45rem;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -6px -8px -6px 0;
+  border-radius: 0.6rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
