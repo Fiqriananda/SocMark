@@ -738,7 +738,7 @@ function FeedPostCard({
 }
 
 export default function FeedView() {
-  const { status, user, activeRole } = useAuth();
+  const { status, user, activeRole, switchRole } = useAuth();
 
   const [feedType, setFeedType] = useState<FeedType>("for_you");
   const [posts, setPosts] = useState<FeedPost[]>([]);
@@ -761,6 +761,7 @@ export default function FeedView() {
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef<() => void>(() => {});
+  const autoSwitchedPromoteRef = useRef<string | null>(null);
 
   const canCreatePost = status === "authenticated";
   const canTagProducts = status === "authenticated" && canCreate(activeRole);
@@ -774,10 +775,70 @@ export default function FeedView() {
   }, [toastMessage]);
 
   useEffect(() => {
-    if (!canTagProducts || typeof window === "undefined") return;
+    if (status === "loading" || typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const promoteId = params.get("promoteProduct")?.trim();
     if (!promoteId) return;
+
+    const clearPromoteParam = () => {
+      const nextParams = new URLSearchParams(window.location.search);
+      nextParams.delete("promoteProduct");
+      const nextQuery = nextParams.toString();
+      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+      window.history.replaceState(null, "", nextUrl);
+    };
+
+    if (status === "guest") {
+      let cancelledGuest = false;
+      Promise.resolve().then(() => {
+        if (!cancelledGuest) {
+          setNotice({
+            message: "Masuk sebagai Kreator atau Merchant untuk menautkan produk ke postingan.",
+            needsLogin: true,
+          });
+        }
+      });
+      return () => {
+        cancelledGuest = true;
+      };
+    }
+
+    if (!canTagProducts) {
+      const targetRole = user?.roles.includes("creator")
+        ? "creator"
+        : user?.roles.includes("merchant")
+          ? "merchant"
+          : null;
+
+      if (targetRole && autoSwitchedPromoteRef.current !== promoteId) {
+        autoSwitchedPromoteRef.current = promoteId;
+        void switchRole(targetRole)
+          .then(() => {
+            setToastMessage("Mode dialihkan otomatis untuk menautkan produk.");
+          })
+          .catch(() => {
+            setNotice({
+              message: "Gagal mengganti mode. Alihkan ke Creator/Merchant Mode untuk menautkan produk.",
+              needsLogin: false,
+            });
+          });
+      } else if (!targetRole) {
+        clearPromoteParam();
+        let cancelledBuyer = false;
+        Promise.resolve().then(() => {
+          if (!cancelledBuyer) {
+            setNotice({
+              message: "Aktifkan peran Kreator atau Merchant terlebih dahulu untuk menautkan produk ke postingan.",
+              needsLogin: false,
+            });
+          }
+        });
+        return () => {
+          cancelledBuyer = true;
+        };
+      }
+      return;
+    }
 
     let cancelled = false;
     (async () => {
@@ -786,19 +847,22 @@ export default function FeedView() {
         if (cancelled || !product) return;
         setInitialTagProduct(product);
         setComposerOpen(true);
-        params.delete("promoteProduct");
-        const nextQuery = params.toString();
-        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
-        window.history.replaceState(null, "", nextUrl);
+        clearPromoteParam();
       } catch {
-        void 0;
+        clearPromoteParam();
+        if (!cancelled) {
+          setNotice({
+            message: "Produk yang ingin dipromosikan tidak ditemukan atau sudah tidak aktif.",
+            needsLogin: false,
+          });
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [canTagProducts]);
+  }, [status, canTagProducts, user, switchRole]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1051,6 +1115,7 @@ export default function FeedView() {
 
   return (
     <div className="ig-feed-shell">
+      <h1 className="sr-only">Feed SocMark</h1>
       <div className="ig-sticky-bar">
         <div className="ig-sticky-inner">
           <div className="ig-tabs" role="tablist" aria-label="Pilihan feed">

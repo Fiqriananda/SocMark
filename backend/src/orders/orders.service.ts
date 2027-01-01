@@ -198,6 +198,7 @@ function serializeOrder(order: any) {
     id: order.id,
     orderNumber: order.orderNumber,
     buyerId: order.buyerId,
+    sellerId: order.shop?.ownerId ?? null,
     shopId: order.shopId,
     status: order.status,
     subtotal: Number(order.subtotal),

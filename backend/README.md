@@ -1,131 +1,73 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# SocMark — Backend API (NestJS + Prisma + PostgreSQL)
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Backend REST API untuk platform **SocMark** yang dibangun dengan **NestJS 12**, **Prisma ORM**, **PostgreSQL**, **Swagger / OpenAPI**, dan integrasi **Ollama LLM**.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## 1. Setup & Menjalankan
 
-## Description
+### Prasyarat
+- Node.js v20+
+- PostgreSQL 15+ (lokal atau Neon PostgreSQL)
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+### Konfigurasi Environment (`backend/.env`)
 
-## Project setup
+```env
+DATABASE_URL="postgresql://postgres:@localhost:5432/socmark?schema=public"
+JWT_SECRET="replace-with-strong-secret"
+CORS_ORIGIN="http://localhost:3000,http://127.0.0.1:3000"
+FRONTEND_URL="http://localhost:3000"
+PORT=3001
 
-```bash
-$ npm install
+SMTP_HOST="smtp.gmail.com"
+SMTP_PORT=465
+SMTP_SECURE="true"
+SMTP_USER="your-email@example.com"
+SMTP_PASS="your-app-password"
+EMAIL_FROM='"SocMark" <your-email@example.com>'
+
+OLLAMA_API_KEY="your-ollama-api-key"
+OLLAMA_MODEL="gemma4:31b"
 ```
 
-## Compile and run the project
+### Instalasi, Migrasi & Seed
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+cd backend
+npm install
+npx prisma generate
+npx prisma migrate deploy
+npx prisma db seed
+npm run start:dev
 ```
 
-## Run tests
+Swagger UI tersedia di `http://localhost:3001/docs` (dan `/api`).
+
+## 2. Modul API Utama
+
+| Prefix | Modul | Ringkasan Endpoint |
+| :--- | :--- | :--- |
+| `/auth` | Authentication | `POST /register`, `/login`, `/forgot-password`, `/reset-password` |
+| `/api/v1/me` | RBAC & Roles | `GET /roles`, `POST /switch-role` |
+| `/api/v1/onboarding` | Onboarding | `POST /creator`, `POST /merchant/kyc` |
+| `/api/v1/users` | Users & Social Graph | `GET/PATCH /me`, `GET /:username`, `POST/DELETE /:id/follow`, `GET /:id/followers`, `/:id/following` |
+| `/api/v1/feed` & `/api/v1/posts` | Shoppable Content | `GET /feed`, `POST /posts`, `GET /posts/:id`, `GET /:postId/products/:productId/quick-view`, likes & comments |
+| `/api/v1/products` | Products | Public `GET /`, `GET /:id` (ID/slug); Merchant `POST /`, `PUT /:id`, `DELETE /:id` (archive) |
+| `/api/v1/cart` | Shopping Cart | `GET/POST/DELETE /items`, `PATCH/DELETE /items/:id` (dengan atribusi kreator & self-purchase guard) |
+| `/api/v1/checkout` | Checkout & Escrow | `POST /preview`, `POST /`, `POST /:orderId/pay` |
+| `/api/v1/orders` | Orders & Escrow | `GET /`, `GET /:id`, `PATCH /bulk-status`, `PATCH /:id/status`, `PATCH /:id/ship`, `POST /:id/confirm-delivery`, `POST /:id/dispute` |
+| `/api/v1/conversations` & `/api/v1/messages` | Direct Chat & Offers | `GET/POST /conversations`, `GET/POST /conversations/:id/messages`, `PATCH /messages/:id/offer` |
+| `/api/v1/merchant` & `/api/v1/creator` | Seller & Creator Dashboards | `GET /merchant/dashboard`, `PATCH /merchant/shop`, `GET /creator/dashboard` |
+| `/api/v1/admin` | Master Admin | `GET /overview`, `/stats`, `/users`, `/kyc`; `PATCH /users/:id/status`, `/users/:id/roles`, `/kyc/:id/review`, `/orders/:id/resolve-dispute` |
+| `/api/v1/ai-bot` | AI Assistant | `POST /chat`, `POST /recommend`, `POST /seller-assist` |
+
+## 3. Keamanan & RBAC
+
+- Seluruh endpoint terproteksi memvalidasi **JWT Bearer token** dan peran aktif melalui `RbacGuard` (`X-Active-Role`: `REGULAR_USER`, `CONTENT_CREATOR`, `MERCHANT`, `ADMIN`).
+- Validasi global menggunakan `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })`, `helmet()`, CORS allowlist (`CORS_ORIGIN`), dan `ThrottlerGuard`.
+
+## 4. Build & Pengujian
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+npm run test       # Menjalankan 18 suite / 197 unit test Vitest
+npm run build      # Kompilasi NestJS ke dist/
+npm run start:prod # Menjalankan build production
 ```
-
-## Products API
-
-Product routes are available under `/api/v1/products`. Public `GET` routes list
-active products and product details by ID or slug. Merchant `POST`, `PUT`, and
-`DELETE` routes require a bearer token and the `X-Active-Role: MERCHANT` role;
-updates and deletions are restricted to the shop owner. Deletion archives a
-product so it no longer appears in the public catalog.
-
-The API follows the current Prisma product schema: send `name` (stored as
-`title`), an integer `categoryId`, and a required `basePrice`. Images are
-stored as product images. The existing schema has no `brand`, `weight`, or
-`dimensions` fields, and category IDs are integers rather than UUIDs.
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-This project is already instrumented. Create a free account at [observe.nestjs.com](https://observe.nestjs.com), add an application, and paste the generated app key and secret into the `ObserveModule.forRoot()` call in `src/app.module.ts`.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).

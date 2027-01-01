@@ -79,11 +79,17 @@ export function SearchPalette() {
 
   if (!open) return null;
 
+  const trimmedQuery = query.trim();
+
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    const q = query.trim();
-    if (!q) return;
-    router.push(`/products?q=${encodeURIComponent(q)}`);
+    if (!trimmedQuery) return;
+    if (trimmedQuery.startsWith("@") || trimmedQuery.startsWith("#")) {
+      const normalized = trimmedQuery.slice(1).trim();
+      router.push(normalized ? `/discover?q=${encodeURIComponent(normalized)}` : "/discover");
+    } else {
+      router.push(`/products?q=${encodeURIComponent(trimmedQuery)}`);
+    }
     close();
   };
 
@@ -103,10 +109,43 @@ export function SearchPalette() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Cari produk, kreator, dan etalase toko"
+            placeholder="Cari produk, toko, @kreator, atau #hashtag"
             aria-label="Kata kunci pencarian"
           />
         </form>
+        {trimmedQuery && (
+          <div className="gn-palette-section">
+            <p className="gn-popover-title">Cari Langsung</p>
+            <ul>
+              <li>
+                <button
+                  type="button"
+                  className="gn-palette-item"
+                  onClick={() => {
+                    const clean = trimmedQuery.replace(/^[@#]+/, "").trim() || trimmedQuery;
+                    router.push(`/products?q=${encodeURIComponent(clean)}`);
+                    close();
+                  }}
+                >
+                  Cari produk &amp; toko &ldquo;{trimmedQuery}&rdquo;
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className="gn-palette-item"
+                  onClick={() => {
+                    const clean = trimmedQuery.replace(/^[@#]+/, "").trim() || trimmedQuery;
+                    router.push(`/discover?q=${encodeURIComponent(clean)}`);
+                    close();
+                  }}
+                >
+                  Cari @kreator &amp; #hashtag &ldquo;{trimmedQuery}&rdquo; di Explore
+                </button>
+              </li>
+            </ul>
+          </div>
+        )}
         <div className="gn-palette-section">
           <p className="gn-popover-title">Pintasan</p>
           <ul>

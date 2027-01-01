@@ -26,6 +26,11 @@ const PRODUCT_PREVIEW_SELECT = {
   basePrice: true,
   currency: true,
   status: true,
+  shop: {
+    select: {
+      ownerId: true,
+    },
+  },
   images: {
     orderBy: { sortOrder: 'asc' as const },
     take: 1,
@@ -73,6 +78,7 @@ interface RawProduct {
   basePrice: unknown;
   currency: string | null;
   status: string;
+  shop?: { ownerId: string } | null;
   images?: Array<{ imageUrl: string }>;
 }
 
@@ -147,6 +153,9 @@ export class ChatService {
             currency: conversation.product.currency ?? 'USD',
             status: conversation.product.status,
             thumbnail: conversation.product.images?.[0]?.imageUrl ?? null,
+            ...(conversation.product.shop?.ownerId
+              ? { sellerId: conversation.product.shop.ownerId }
+              : {}),
           }
         : null,
       lastMessage: latestRaw ? this.formatMessage(latestRaw) : null,

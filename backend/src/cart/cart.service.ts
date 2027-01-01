@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { OfferStatus } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AddToCartDto } from './dto/add-to-cart.dto.js';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto.js';
@@ -159,6 +160,7 @@ export class CartService {
             shop: {
               select: {
                 id: true,
+                ownerId: true,
                 shopName: true,
               },
             },
@@ -185,14 +187,24 @@ export class CartService {
       }
     >();
 
+    const acceptedOffers = await this.findAcceptedOffersByProduct(
+      userId,
+      items.map((item) => ({
+        productId: item.productId,
+        sellerId: (item.product.shop as { ownerId?: string } | null)?.ownerId ?? null,
+      })),
+    );
+
     let totalQuantity = 0;
     let totalCents = 0;
 
     for (const item of items) {
-      const unitPriceCents = toCents(
+      const listUnitPriceCents = toCents(
         Number(item.product.basePrice) +
           Number(item.variant?.priceAdjustment || 0),
       );
+      const acceptedOffer = acceptedOffers.get(item.productId);
+      const unitPriceCents = acceptedOffer ? acceptedOffer.amountCents : listUnitPriceCents;
       const lineCents = unitPriceCents * item.quantity;
       const inventoryQuantity = item.variant
         ? item.variant.inventoryQuantity
@@ -227,6 +239,12 @@ export class CartService {
         variantName: item.variant?.variantName || null,
         quantity: item.quantity,
         unitPrice: fromCents(unitPriceCents),
+        ...(acceptedOffer
+          ? {
+              listUnitPrice: fromCents(listUnitPriceCents),
+              isNegotiatedPrice: true,
+            }
+          : {}),
         lineTotal: fromCents(lineCents),
         inventoryQuantity,
         isAvailable,
@@ -272,10 +290,19 @@ export class CartService {
       data: { quantity: dto.quantity },
     });
 
-    const unitPriceCents = toCents(
+    const acceptedOffers = await this.findAcceptedOffersByProduct(userId, [
+      {
+        productId: item.productId,
+        sellerId:
+          (item.product as { shop?: { ownerId?: string } | null }).shop?.ownerId ?? null,
+      },
+    ]);
+    const acceptedOffer = acceptedOffers.get(item.productId);
+    const listUnitPriceCents = toCents(
       Number(item.product.basePrice) +
         Number(item.variant?.priceAdjustment || 0),
     );
+    const unitPriceCents = acceptedOffer ? acceptedOffer.amountCents : listUnitPriceCents;
 
     return {
       success: true,
@@ -328,7 +355,13 @@ export class CartService {
     const item = await this.prisma.cartItem.findUnique({
       where: { id: itemId },
       include: {
-        product: { select: { status: true, basePrice: true } },
+        product: {
+          select: {
+            status: true,
+            basePrice: true,
+            shop: { select: { ownerId: true } },
+          },
+        },
         variant: true,
       },
     });
@@ -368,6 +401,65 @@ export class CartService {
         `Stok tidak mencukupi. Stok tersedia: ${variant.inventoryQuantity}`,
       );
     }
+  }
+
+  private async findAcceptedOffersByProduct(
+    buyerId: string,
+    targets: Array<{ productId: string; sellerId: string | null }>,
+  ): Promise<Map<string, { id: string; amountCents: number }>> {
+    const map = new Map<string, { id: string; amountCents: number }>();
+    const messageDelegate = (this.prisma as Partial<PrismaService>).message;
+    if (!messageDelegate?.findMany || targets.length === 0) return map;
+
+    const sellerByProduct = new Map<string, string | null>();
+    for (const target of targets) {
+      if (!sellerByProduct.has(target.productId)) {
+        sellerByProduct.set(target.productId, target.sellerId);
+      }
+    }
+
+    const offers = await messageDelegate.findMany({
+      where: {
+        isOffer: true,
+        offerStatus: OfferStatus.accepted,
+        offerAmount: { not: null },
+        conversation: {
+          associatedProductId: { in: Array.from(sellerByProduct.keys()) },
+          OR: [{ participantOne: buyerId }, { participantTwo: buyerId }],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        offerAmount: true,
+        conversation: {
+          select: {
+            associatedProductId: true,
+            participantOne: true,
+            participantTwo: true,
+          },
+        },
+      },
+    });
+
+    for (const offer of offers) {
+      const productId = offer.conversation.associatedProductId;
+      if (!productId || map.has(productId)) continue;
+      const sellerId = sellerByProduct.get(productId);
+      if (
+        sellerId &&
+        offer.conversation.participantOne !== sellerId &&
+        offer.conversation.participantTwo !== sellerId
+      ) {
+        continue;
+      }
+      const amountCents = toCents(Number(offer.offerAmount));
+      if (amountCents > 0) {
+        map.set(productId, { id: offer.id, amountCents });
+      }
+    }
+
+    return map;
   }
 
   private async countCartQuantity(userId: string) {

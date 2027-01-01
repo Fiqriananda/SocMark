@@ -84,10 +84,11 @@ describe('ProductsService', () => {
         where: expect.objectContaining({
           status: ProductStatus.active,
           categoryId: 3,
-          OR: [
+          OR: expect.arrayContaining([
             { title: { contains: 'flanel', mode: 'insensitive' } },
             { description: { contains: 'flanel', mode: 'insensitive' } },
-          ],
+            { shop: { shopName: { contains: 'flanel', mode: 'insensitive' } } },
+          ]),
         }),
         skip: 5,
         take: 5,

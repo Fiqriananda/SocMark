@@ -26,9 +26,9 @@ const MAX_TAGGED_PRODUCTS = 5;
 const MAX_CAPTION_LENGTH = 1000;
 
 const MEDIA_TYPES: { value: PostMediaType; label: string }[] = [
-  { value: "IMAGE", label: "Image" },
+  { value: "IMAGE", label: "Gambar" },
   { value: "VIDEO", label: "Video" },
-  { value: "CAROUSEL_IMAGE", label: "Carousel" },
+  { value: "CAROUSEL_IMAGE", label: "Karosel" },
 ];
 
 const DEFAULT_PIN_COORDS: { x: number; y: number }[] = [
@@ -494,7 +494,7 @@ export default function CreatePostModal({
         <header className="cpm-header">
           <div className="cpm-title-group">
             <h2 id="cpm-title" className="cpm-title">
-              {canTagProducts ? "Create Shoppable Post" : "Create Post"}
+              {canTagProducts ? "Buat Postingan Shoppable" : "Buat Postingan"}
             </h2>
             <p id="cpm-subtitle" className="cpm-subtitle">
               {canTagProducts
@@ -569,7 +569,7 @@ export default function CreatePostModal({
 
                 <div className="cpm-field">
                   <span className="cpm-label" id="cpm-media-type-label">
-                    Media Type
+                    Tipe Media
                   </span>
                   <div
                     className="cpm-segmented"
@@ -665,7 +665,7 @@ export default function CreatePostModal({
                 {mediaType === "VIDEO" && (
                   <div className="cpm-field">
                     <label className="cpm-label" htmlFor="cpm-duration">
-                      Duration (seconds, opsional)
+                      Durasi Video (detik, opsional)
                     </label>
                     <input
                       id="cpm-duration"
@@ -694,7 +694,7 @@ export default function CreatePostModal({
               <div className="cpm-col">
                 <div className="cpm-preview-card">
                   <div className="cpm-label-row">
-                    <span className="cpm-label">Live Preview</span>
+                    <span className="cpm-label">Pratinjau Langsung</span>
                     {canTagProducts && activeTags.length > 0 && (
                       <span className="cpm-char-count">
                         Pin aktif: #{activeTags.findIndex((t) => t.product.id === activePinId) + 1}
@@ -819,7 +819,7 @@ export default function CreatePostModal({
                           <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
                           <line x1="7" y1="7" x2="7.01" y2="7" />
                         </svg>
-                        <span>Tag Products (Opsional)</span>
+                        <span>Tautkan Produk (Opsional)</span>
                         {activeTags.length > 0 && (
                           <span className="cpm-tags-count">
                             {activeTags.length}/{MAX_TAGGED_PRODUCTS}
@@ -976,7 +976,7 @@ export default function CreatePostModal({
                                   <div className="cpm-coord-row">
                                     <div className="cpm-coord-field">
                                       <label htmlFor={`cpm-x-${tag.product.id}`}>
-                                        Coordinate X (%)
+                                        Koordinat X (%)
                                       </label>
                                       <input
                                         id={`cpm-x-${tag.product.id}`}
@@ -1005,7 +1005,7 @@ export default function CreatePostModal({
                                     </div>
                                     <div className="cpm-coord-field">
                                       <label htmlFor={`cpm-y-${tag.product.id}`}>
-                                        Coordinate Y (%)
+                                        Koordinat Y (%)
                                       </label>
                                       <input
                                         id={`cpm-y-${tag.product.id}`}
@@ -1117,7 +1117,7 @@ export default function CreatePostModal({
                   </div>
                 ) : (
                   <div className="cpm-buyer-note">
-                    Fitur penautan pin produk (<strong>Tag Products</strong>) tersedia saat aktif di <strong>Creator Mode</strong> atau <strong>Merchant Mode</strong>.
+                    Fitur penautan pin produk (<strong>Tautkan Produk</strong>) tersedia saat aktif di <strong>Creator Mode</strong> atau <strong>Merchant Mode</strong>.
                   </div>
                 )}
               </div>
@@ -1131,14 +1131,14 @@ export default function CreatePostModal({
               onClick={onClose}
               disabled={submitting}
             >
-              Cancel
+              Batal
             </button>
             <button
               type="submit"
               className="cpm-btn-primary"
               disabled={submitting}
             >
-              {submitting ? "Publishing..." : "Publish Post"}
+              {submitting ? "Menerbitkan..." : "Terbitkan Postingan"}
             </button>
           </footer>
         </form>

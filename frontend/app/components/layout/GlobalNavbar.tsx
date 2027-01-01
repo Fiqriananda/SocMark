@@ -58,7 +58,7 @@ function UserMenu() {
         onClick={() => setOpen((v) => !v)}
       >
         {user.avatarUrl ? (
-          <Image src={user.avatarUrl} alt="" width={32} height={32} className="gn-avatar-img" />
+          <Image src={user.avatarUrl} alt="" width={32} height={32} className="gn-avatar-img" unoptimized />
         ) : (
           <span className="gn-avatar-fallback" aria-hidden="true">
             {user.displayName.charAt(0).toUpperCase()}

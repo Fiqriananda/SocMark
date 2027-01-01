@@ -1952,12 +1952,18 @@ function MerchantWorkspaceInner() {
                                       </button>
                                     ) : (
                                       <Link
-                                        href="/chat"
+                                        href={`/chat?recipientId=${encodeURIComponent(order.buyerId)}`}
                                         className="mp-act-btn"
                                       >
                                         Chat
                                       </Link>
                                     )}
+                                    <Link
+                                      href={`/orders/${encodeURIComponent(order.id)}`}
+                                      className="mp-act-btn"
+                                    >
+                                      Detail
+                                    </Link>
                                   </div>
                                 </td>
                               </tr>
@@ -2333,7 +2339,16 @@ function MerchantWorkspaceInner() {
                                         {isExpanded ? "Tutup" : "Ubah Status"}
                                       </button>
                                     )}
-                                    <Link href="/chat" className="mp-act-btn">
+                                    <Link
+                                      href={`/orders/${encodeURIComponent(order.id)}`}
+                                      className="mp-act-btn"
+                                    >
+                                      Detail
+                                    </Link>
+                                    <Link
+                                      href={`/chat?recipientId=${encodeURIComponent(order.buyerId)}`}
+                                      className="mp-act-btn"
+                                    >
                                       Chat
                                     </Link>
                                   </div>
@@ -3146,7 +3161,10 @@ function MerchantWorkspaceInner() {
                               </span>
                             </div>
                           </div>
-                          <Link href="/chat" className="mp-act-btn">
+                          <Link
+                            href={`/chat?conversationId=${encodeURIComponent(chat.id)}`}
+                            className="mp-act-btn"
+                          >
                             Balas
                           </Link>
                         </div>

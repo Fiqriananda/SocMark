@@ -961,7 +961,14 @@ function OrderDetailContent() {
                       )}
 
                       {showBuyerActions && (
-                        <Link className="btn-secondary" href="/chat">
+                        <Link
+                          className="btn-secondary"
+                          href={
+                            order.sellerId
+                              ? `/chat?recipientId=${encodeURIComponent(order.sellerId)}`
+                              : "/chat"
+                          }
+                        >
                           <Icon name="chat" />
                           <span>Contact Seller</span>
                         </Link>

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Suspense,
   useEffect,
@@ -11,6 +11,7 @@ import {
   type FormEvent,
 } from "react";
 import { useAuth } from "../context/AuthContext";
+import { useCart } from "../context/CartContext";
 import {
   aiBotChat,
   aiBotSellerAssist,
@@ -70,6 +71,7 @@ interface UiThread {
     currency: string;
     thumbnail: string | null;
     slug: string;
+    sellerId: string | null;
   } | null;
   messages: UiMessage[];
   messagesLoaded: boolean;
@@ -182,6 +184,7 @@ function mapConversationToThread(
           currency: convo.associatedProduct.currency || "USD",
           thumbnail: convo.associatedProduct.thumbnail,
           slug: convo.associatedProduct.slug,
+          sellerId: convo.associatedProduct.sellerId ?? null,
         }
       : null,
     messages:
@@ -271,7 +274,7 @@ function AvatarCircle({
 
   return (
     <span
-      className={`${sizeClass} flex items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700 border border-indigo-200`}
+      className={`${sizeClass} flex items-center justify-center rounded-full bg-orange-100 text-xs font-bold text-orange-700 border border-orange-200`}
     >
       {initials}
     </span>
@@ -279,7 +282,9 @@ function AvatarCircle({
 }
 
 function ChatPageInner() {
+  const router = useRouter();
   const { status: authStatus, user, activeRole } = useAuth();
+  const { addToCart } = useCart();
   const searchParams = useSearchParams();
   const recipientIdParam = searchParams.get("recipientId");
   const productIdParam = searchParams.get("productId");
@@ -301,6 +306,7 @@ function ChatPageInner() {
   const [messagesReloadTick, setMessagesReloadTick] = useState(0);
   const [isSending, setIsSending] = useState(false);
   const [resolvingOfferId, setResolvingOfferId] = useState<string | null>(null);
+  const [checkingOutOfferId, setCheckingOutOfferId] = useState<string | null>(null);
 
   const [offerModal, setOfferModal] = useState(false);
   const [offerPrice, setOfferPrice] = useState("");
@@ -744,6 +750,33 @@ function ChatPageInner() {
     }
   };
 
+  const handleCheckoutAcceptedOffer = async (
+    messageId: string,
+    productId: string,
+  ) => {
+    if (checkingOutOfferId) return;
+    setCheckingOutOfferId(messageId);
+    try {
+      await addToCart({ productId, quantity: 1 });
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.removeItem("socmark:checkoutSelection");
+        } catch {
+          void 0;
+        }
+      }
+      router.push("/checkout");
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : "Gagal menambahkan produk dengan harga offer ke checkout.";
+      setToast(msg);
+    } finally {
+      setCheckingOutOfferId(null);
+    }
+  };
+
   const handleOfferDecision = async (
     messageId: string,
     action: "accept" | "decline",
@@ -814,9 +847,9 @@ function ChatPageInner() {
           >
             <header className="sidebar-header border-b border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                <h1 className="text-xl font-bold tracking-tight text-slate-900">
                   Messages
-                </h2>
+                </h1>
                 <div className="chat-escrow-pill flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
                   <Icon name="shield" className="h-3.5 w-3.5 text-emerald-600" />
                   <span>Escrow Safe</span>
@@ -834,21 +867,20 @@ function ChatPageInner() {
                   placeholder="Search conversations..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-200"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none transition focus:border-orange-500 focus:bg-white focus:ring-1 focus:ring-orange-200"
                 />
               </div>
             </header>
 
             {authStatus === "guest" && (
-              <div className="m-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-900">
+              <div className="m-3 rounded-xl border border-orange-200 bg-orange-50/70 p-3 text-xs text-orange-900">
                 <p className="font-semibold">Sign in for Direct Messaging</p>
-                <p className="mt-0.5 text-[11px] text-indigo-700">
-                  Masuk ke akun Anda untuk melihat percakapan dengan penjual dan
-                  mengajukan tawaran harga.
+                <p className="mt-0.5 text-[11px] text-orange-700">
+                  Sign in to view conversations with sellers and negotiate product offers.
                 </p>
                 <Link
                   href="/login"
-                  className="mt-2 inline-flex rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                  className="mt-2 inline-flex rounded-lg bg-orange-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-orange-700"
                 >
                   Sign In
                 </Link>
@@ -880,14 +912,14 @@ function ChatPageInner() {
                     }}
                     className={`conversation-item cursor-pointer p-3.5 transition hover:bg-slate-100 ${
                       isActive
-                        ? "active bg-indigo-50/70 border-l-4 border-indigo-600"
+                        ? "active bg-orange-50/70 border-l-4 border-orange-600"
                         : ""
                     }`}
                   >
                     <div className="flex items-start gap-3">
                       <div className="user-avatar-wrap relative shrink-0">
                         {thread.isAiAssistant ? (
-                          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-600 text-white">
+                          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-orange-600 text-white">
                             <SparklesSvg className="h-5 w-5" />
                           </span>
                         ) : (
@@ -911,7 +943,7 @@ function ChatPageInner() {
                         </p>
                         <div className="convo-bottom-row mt-2 flex items-center justify-between gap-1">
                           {thread.product ? (
-                            <span className="inline-flex items-center gap-1 truncate text-[10px] text-indigo-600 font-medium">
+                            <span className="inline-flex items-center gap-1 truncate text-[10px] text-orange-600 font-medium">
                               <Icon name="tag" className="h-3 w-3 shrink-0" />
                               <span className="truncate">
                                 {thread.product.title}
@@ -942,7 +974,7 @@ function ChatPageInner() {
 
               {isLoadingInbox && (
                 <li className="p-4 text-center text-xs text-slate-400">
-                  Memuat percakapan...
+                  Loading conversations...
                 </li>
               )}
 
@@ -950,8 +982,8 @@ function ChatPageInner() {
                 authStatus === "authenticated" &&
                 realConversationsCount === 0 && (
                   <li className="p-5 text-center text-xs text-slate-500">
-                    Belum ada percakapan langsung. Mulai chat dari halaman
-                    produk atau profil penjual.
+                    No direct messages yet. Start a chat from any product page
+                    or seller profile.
                   </li>
                 )}
             </ul>
@@ -976,7 +1008,7 @@ function ChatPageInner() {
                     <Icon name="arrow-left" className="h-5 w-5" />
                   </button>
                   {isAiThread ? (
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-orange-600 text-white">
                       <SparklesSvg className="h-4 w-4" />
                     </span>
                   ) : (
@@ -994,7 +1026,7 @@ function ChatPageInner() {
                     ) : (
                       <Link
                         href={`/profile?username=${encodeURIComponent(activeThread.partnerUsername)}`}
-                        className="block truncate text-sm font-bold text-slate-900 hover:text-indigo-600"
+                        className="block truncate text-sm font-bold text-slate-900 hover:text-orange-600"
                       >
                         {activeThread.partnerName}
                       </Link>
@@ -1017,7 +1049,7 @@ function ChatPageInner() {
                     <button
                       type="button"
                       onClick={openOfferModal}
-                      className="btn-make-offer-action flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-indigo-700"
+                      className="btn-make-offer-action flex items-center gap-1.5 rounded-xl bg-orange-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-orange-700"
                     >
                       <Icon name="tag" className="h-3.5 w-3.5" />
                       <span>Make Offer</span>
@@ -1051,7 +1083,7 @@ function ChatPageInner() {
                   <button
                     type="button"
                     onClick={openOfferModal}
-                    className="btn-make-offer-action shrink-0 flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-indigo-700"
+                    className="btn-make-offer-action shrink-0 flex items-center gap-1.5 rounded-xl bg-orange-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-orange-700"
                   >
                     <Icon
                       name="tag"
@@ -1082,7 +1114,7 @@ function ChatPageInner() {
                 !isAiThread &&
                 !activeThread.messagesLoaded && (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    Memuat pesan...
+                    Loading messages...
                   </div>
                 )}
 
@@ -1091,7 +1123,7 @@ function ChatPageInner() {
                 activeThread.messagesLoaded &&
                 activeThread.messages.length === 0 && (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    Belum ada pesan di percakapan ini. Kirim pesan pertama Anda!
+                    No messages yet in this conversation. Send the first message!
                   </div>
                 )}
 
@@ -1121,12 +1153,12 @@ function ChatPageInner() {
                     }`}
                   >
                     {msg.isOffer && msg.offerAmount !== null ? (
-                      <div className="bubble offer-bubble w-full max-w-sm overflow-hidden rounded-2xl border border-indigo-200 bg-white shadow-sm">
-                        <div className="offer-header flex items-center justify-between border-b border-indigo-100 bg-indigo-50/60 px-3.5 py-2">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
+                      <div className="bubble offer-bubble w-full max-w-sm overflow-hidden rounded-2xl border border-orange-200 bg-white shadow-sm">
+                        <div className="offer-header flex items-center justify-between border-b border-orange-100 bg-orange-50/60 px-3.5 py-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-orange-900">
                             <Icon
                               name="handshake"
-                              className="handshake-icon h-4 w-4 text-indigo-600"
+                              className="handshake-icon h-4 w-4 text-orange-600"
                             />
                             <span>
                               {isMe ? "Offer Submitted" : "Incoming Offer"}
@@ -1139,8 +1171,8 @@ function ChatPageInner() {
                         <div className="offer-body p-3.5">
                           <p className="offer-label text-[11px] text-slate-500">
                             {isMe
-                              ? "Tawaran Harga Anda:"
-                              : `Tawaran dari ${activeThread.partnerName}:`}
+                              ? "Your Offer:"
+                              : `Offer from ${activeThread.partnerName}:`}
                           </p>
                           <div className="mt-0.5 flex items-baseline gap-2">
                             <h3 className="offered-price text-xl font-black text-slate-900">
@@ -1154,8 +1186,7 @@ function ChatPageInner() {
                           </div>
                           {savings !== null && savingsPercent !== null && (
                             <p className="offer-savings mt-1 text-[11px] font-semibold text-emerald-600">
-                              Diskon {savingsPercent}% (Hemat $
-                              {savings.toFixed(2)})
+                              {savingsPercent}% off (Save ${savings.toFixed(2)})
                             </p>
                           )}
                           {msg.text && (
@@ -1172,26 +1203,68 @@ function ChatPageInner() {
                                 name="check-circle"
                                 className="check-circle-icon h-4 w-4 text-emerald-600"
                               />
-                              <span>Penawaran harga telah DITERIMA!</span>
+                              <span>Offer Accepted (${offerAmount.toFixed(2)})</span>
                             </div>
-                            <Link
-                              href="/checkout"
-                              className="btn-checkout-offer mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                            >
-                              <span>
-                                Lanjut Checkout (${offerAmount.toFixed(2)})
-                              </span>
-                              <Icon
-                                name="arrow-right"
-                                className="arrow-right-icon h-3.5 w-3.5"
-                              />
-                            </Link>
+                            {activeThread.product ? (
+                              activeThread.product.sellerId &&
+                              activeThread.product.sellerId === user?.id ? (
+                                <Link
+                                  href={`/products/${encodeURIComponent(activeThread.product.slug)}`}
+                                  className="btn-checkout-offer mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                                >
+                                  <span>View Product Listing</span>
+                                  <Icon
+                                    name="arrow-right"
+                                    className="arrow-right-icon h-3.5 w-3.5"
+                                  />
+                                </Link>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={checkingOutOfferId === msg.id}
+                                  onClick={() =>
+                                    void handleCheckoutAcceptedOffer(
+                                      msg.id,
+                                      activeThread.product!.id,
+                                    )
+                                  }
+                                  className="btn-checkout-offer mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                >
+                                  <span>
+                                    {checkingOutOfferId === msg.id
+                                      ? "Opening Checkout..."
+                                      : `Checkout at $${offerAmount.toFixed(2)}`}
+                                  </span>
+                                  <Icon
+                                    name="arrow-right"
+                                    className="arrow-right-icon h-3.5 w-3.5"
+                                  />
+                                </button>
+                              )
+                            ) : (
+                              <Link
+                                href="/cart"
+                                className="btn-checkout-offer mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                              >
+                                <span>Go to Shopping Cart</span>
+                                <Icon
+                                  name="arrow-right"
+                                  className="arrow-right-icon h-3.5 w-3.5"
+                                />
+                              </Link>
+                            )}
+                          </div>
+                        )}
+
+                        {msg.offerStatus === "expired" && (
+                          <div className="border-t border-slate-200 bg-slate-50/90 px-3.5 py-2.5 text-xs font-semibold text-slate-600">
+                            Offer redeemed in an order or expired.
                           </div>
                         )}
 
                         {msg.offerStatus === "declined" && (
                           <div className="border-t border-rose-100 bg-rose-50/80 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
-                            Penawaran harga ini ditolak.
+                            This offer was declined.
                           </div>
                         )}
 
@@ -1225,7 +1298,7 @@ function ChatPageInner() {
                         {msg.offerStatus === "pending" && !canRespondOffer && (
                           <div className="offer-pending-bar border-t border-amber-100 bg-amber-50/80 px-3.5 py-2 text-[11px] font-semibold text-amber-800 flex items-center gap-1.5">
                             <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
-                            <span>Menunggu respon penerima tawaran...</span>
+                            <span>Waiting for recipient response...</span>
                           </div>
                         )}
                       </div>
@@ -1233,7 +1306,7 @@ function ChatPageInner() {
                       <div
                         className={`bubble text-bubble max-w-sm rounded-2xl p-3 text-xs shadow-xs ${
                           isMe
-                            ? "bg-indigo-600 text-white rounded-br-xs"
+                            ? "bg-orange-600 text-white rounded-br-xs"
                             : "bg-white text-slate-800 border border-slate-200 rounded-bl-xs"
                         }`}
                       >
@@ -1255,7 +1328,7 @@ function ChatPageInner() {
                         {msg.authRequiredForOrder && (
                           <Link
                             href="/login"
-                            className="chat-ai-signin mt-2 inline-flex rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                            className="chat-ai-signin mt-2 inline-flex rounded-lg bg-orange-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-orange-700"
                           >
                             Sign in to check orders
                           </Link>
@@ -1266,12 +1339,12 @@ function ChatPageInner() {
                               <li key={product.id}>
                                 <Link
                                   href={`/products/${product.slug}`}
-                                  className="chat-ai-link-card flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40"
+                                  className="chat-ai-link-card flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 hover:border-orange-300 hover:bg-orange-50/40"
                                 >
                                   <span className="truncate font-semibold">
                                     {product.title}
                                   </span>
-                                  <span className="shrink-0 font-bold text-indigo-700">
+                                  <span className="shrink-0 font-bold text-orange-700">
                                     ${product.basePrice.toFixed(2)}
                                   </span>
                                 </Link>
@@ -1300,14 +1373,14 @@ function ChatPageInner() {
                         )}
                         <div
                           className={`msg-time mt-1 flex items-center justify-end gap-1 text-[10px] ${
-                            isMe ? "text-indigo-200" : "text-slate-400"
+                            isMe ? "text-orange-100" : "text-slate-400"
                           }`}
                         >
                           <time>{msg.time}</time>
                           {isMe && (
                             <Icon
                               name="check-double"
-                              className="double-check-svg h-3 w-3 text-indigo-200"
+                              className="double-check-svg h-3 w-3 text-orange-100"
                             />
                           )}
                         </div>
@@ -1341,10 +1414,10 @@ function ChatPageInner() {
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
-                      placeholder="Paste image URL (https://... atau /images/...)..."
+                      placeholder="Paste image URL (https://... or /images/...)..."
                       value={attachmentUrl}
                       onChange={(e) => setAttachmentUrl(e.target.value)}
-                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs outline-none focus:border-indigo-500 focus:bg-white"
+                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs outline-none focus:border-orange-500 focus:bg-white"
                     />
                     <button
                       type="button"
@@ -1354,7 +1427,7 @@ function ChatPageInner() {
                       }}
                       className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:bg-slate-100"
                     >
-                      Batal
+                      Cancel
                     </button>
                   </div>
                 )}
@@ -1369,10 +1442,10 @@ function ChatPageInner() {
                     onClick={() => setAttachmentInputOpen((prev) => !prev)}
                     className={`btn-attach-media shrink-0 rounded-lg p-2 transition ${
                       attachmentInputOpen
-                        ? "bg-indigo-100 text-indigo-700"
+                        ? "bg-orange-100 text-orange-700"
                         : "text-slate-500 hover:bg-slate-100"
                     }`}
-                    title="Lampirkan URL Gambar"
+                    title="Attach Image URL"
                   >
                     <Icon name="paperclip" className="paperclip-icon h-5 w-5" />
                   </button>
@@ -1382,10 +1455,10 @@ function ChatPageInner() {
                   <button
                     type="button"
                     onClick={openOfferModal}
-                    className="btn-trigger-offer-sheet shrink-0 flex items-center gap-1 rounded-xl bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                    className="btn-trigger-offer-sheet shrink-0 flex items-center gap-1 rounded-xl bg-orange-50 px-2.5 py-1.5 text-xs font-bold text-orange-700 hover:bg-orange-100"
                   >
                     <Icon name="tag" className="tag-plus-icon h-3.5 w-3.5" />
-                    <span>Nego</span>
+                    <span>Offer</span>
                   </button>
                 )}
 
@@ -1394,7 +1467,7 @@ function ChatPageInner() {
                     type="button"
                     disabled={isSuggestingReply}
                     onClick={() => void handleSellerAssist()}
-                    className="btn-ai-reply shrink-0 flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                    className="btn-ai-reply shrink-0 flex items-center gap-1 rounded-xl border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-xs font-bold text-orange-700 transition hover:bg-orange-100 disabled:opacity-50"
                   >
                     <SparklesSvg className="h-3.5 w-3.5" />
                     <span>{isSuggestingReply ? "Drafting..." : "AI Reply"}</span>
@@ -1410,7 +1483,7 @@ function ChatPageInner() {
                   }
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  className="chat-text-input flex-1 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs outline-none focus:border-indigo-500 focus:bg-white"
+                  className="chat-text-input flex-1 min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs outline-none focus:border-orange-500 focus:bg-white"
                 />
 
                   <button
@@ -1420,7 +1493,7 @@ function ChatPageInner() {
                       isAiReplying ||
                       isSending
                     }
-                    className="btn-send-message shrink-0 rounded-xl bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-40"
+                    className="btn-send-message shrink-0 rounded-xl bg-orange-600 p-2 text-white hover:bg-orange-700 disabled:opacity-40"
                   >
                     <Icon name="send" className="send-plane-icon h-4 w-4" />
                   </button>
@@ -1451,13 +1524,13 @@ function ChatPageInner() {
                 <div className="modal-body py-3 space-y-3">
                   {activeThread.product ? (
                     <p className="text-xs text-slate-500">
-                      Tawar harga untuk{" "}
-                      <strong>{activeThread.product.title}</strong> (Harga Asli:
+                      Submit an offer for{" "}
+                      <strong>{activeThread.product.title}</strong> (List price:
                       ${activeThread.product.listPrice.toFixed(2)})
                     </p>
                   ) : (
                     <p className="text-xs text-slate-500">
-                      Ajukan tawaran harga kepada{" "}
+                      Send a price offer to{" "}
                       <strong>{activeThread.partnerName}</strong>.
                     </p>
                   )}
@@ -1476,16 +1549,16 @@ function ChatPageInner() {
                         setOfferPrice(e.target.value);
                         setOfferError("");
                       }}
-                      className="w-full rounded-xl border border-slate-300 py-2 pl-7 pr-3 text-base font-bold outline-none focus:border-indigo-600"
+                      className="w-full rounded-xl border border-slate-300 py-2 pl-7 pr-3 text-base font-bold outline-none focus:border-orange-600"
                     />
                   </div>
 
                   <input
                     type="text"
-                    placeholder="Catatan tambahan (opsional)..."
+                    placeholder="Additional note (optional)..."
                     value={offerNote}
                     onChange={(e) => setOfferNote(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 focus:bg-white"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-orange-500 focus:bg-white"
                   />
 
                   {offerError && (
@@ -1493,8 +1566,8 @@ function ChatPageInner() {
                   )}
 
                   <p className="negotiation-tip rounded-xl bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-800">
-                    Penjual lebih cenderung menerima tawaran dalam rentang 10% -
-                    20% dari harga awal.
+                    Sellers are more likely to accept offers within 10% - 20%
+                    of the listed price.
                   </p>
                 </div>
 
@@ -1504,14 +1577,14 @@ function ChatPageInner() {
                     onClick={() => setOfferModal(false)}
                     className="btn-cancel rounded-xl border px-3.5 py-1.5 text-xs font-semibold text-slate-600"
                   >
-                    Batal
+                    Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={isSubmittingOffer}
-                    className="btn-submit-offer rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    className="btn-submit-offer rounded-xl bg-orange-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-orange-700 disabled:opacity-50"
                   >
-                    {isSubmittingOffer ? "Mengirim..." : "Kirim Tawaran"}
+                    {isSubmittingOffer ? "Sending..." : "Send Offer"}
                   </button>
                 </footer>
               </form>

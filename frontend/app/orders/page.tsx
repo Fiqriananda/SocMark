@@ -48,6 +48,7 @@ type Order = {
   id: string;
   orderNumber: string;
   buyerId?: string;
+  sellerId?: string;
   apiStatus: ApiOrderStatus;
   seller: string;
   items: OrderItemView[];
@@ -237,6 +238,7 @@ function mapApiOrder(apiOrder: ApiOrder): Order {
     id: apiOrder.id,
     orderNumber: apiOrder.orderNumber,
     buyerId: apiOrder.buyerId,
+    sellerId: apiOrder.sellerId ?? undefined,
     apiStatus: apiOrder.status,
     seller: apiOrder.shop?.shopName ?? "SocMark Store",
     items,
@@ -647,7 +649,9 @@ function OrderCard({
             href={
               isMerchantView && order.buyerId
                 ? `/chat?recipientId=${encodeURIComponent(order.buyerId)}`
-                : "/chat"
+                : !isMerchantView && order.sellerId
+                  ? `/chat?recipientId=${encodeURIComponent(order.sellerId)}`
+                  : "/chat"
             }
           >
             <Icon name="chat" />

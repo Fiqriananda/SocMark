@@ -116,6 +116,50 @@ export class ProductsService {
                   mode: 'insensitive' as const,
                 },
               },
+              {
+                shop: {
+                  shopName: {
+                    contains: query.search.trim(),
+                    mode: 'insensitive' as const,
+                  },
+                },
+              },
+              {
+                shop: {
+                  slug: {
+                    contains: query.search.trim(),
+                    mode: 'insensitive' as const,
+                  },
+                },
+              },
+              {
+                shop: {
+                  owner: {
+                    username: {
+                      contains: query.search.trim(),
+                      mode: 'insensitive' as const,
+                    },
+                  },
+                },
+              },
+              {
+                shop: {
+                  owner: {
+                    displayName: {
+                      contains: query.search.trim(),
+                      mode: 'insensitive' as const,
+                    },
+                  },
+                },
+              },
+              {
+                category: {
+                  name: {
+                    contains: query.search.trim(),
+                    mode: 'insensitive' as const,
+                  },
+                },
+              },
             ],
           }
         : {}),

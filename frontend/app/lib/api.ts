@@ -129,6 +129,7 @@ export interface ApiOrder {
   id: string;
   orderNumber: string;
   buyerId?: string;
+  sellerId?: string | null;
   shopId?: string;
   status: ApiOrderStatus;
   subtotal: number;
@@ -416,6 +417,7 @@ export interface ChatProductPreviewDto {
   currency: string;
   status: string;
   thumbnail: string | null;
+  sellerId?: string | null;
 }
 
 export interface ChatMessageDto {
@@ -721,6 +723,8 @@ export interface CheckoutPreviewItemDto {
   itemTitle: string;
   variantTitle: string | null;
   unitPrice: number;
+  listUnitPrice?: number;
+  isNegotiatedPrice?: boolean;
   quantity: number;
   totalPrice: number;
   imageUrl: string | null;

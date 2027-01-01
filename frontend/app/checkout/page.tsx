@@ -462,19 +462,19 @@ export default function CheckoutPage() {
           <section className="checkout-confirmation-card" aria-live="polite">
             <div className="checkout-confirmation-header">
               <div>
-                <h2>Keranjang Belanja Kosong</h2>
+                <h2>Your Cart is Empty</h2>
                 <p>
-                  Belum ada item di keranjang Anda untuk diproses ke pembayaran escrow.
-                  Pilih produk terlebih dahulu dari katalog atau feed SocMark.
+                  You have no items in your cart ready for escrow checkout.
+                  Add products from the catalog or feed first.
                 </p>
               </div>
             </div>
             <div className="checkout-confirmation-actions">
               <Link href="/products" className="btn-primary">
-                Jelajahi Produk
+                Explore Products
               </Link>
               <Link href="/cart" className="checkout-link-btn">
-                Lihat Keranjang
+                View Cart
               </Link>
             </div>
           </section>
@@ -608,9 +608,8 @@ export default function CheckoutPage() {
                   <div className="escrow-text">
                     <h4>100% SocMark Escrow Protection</h4>
                     <p>
-                      Dana Anda disimpan secara aman di rekening penampungan resmi
-                      SocMark dan baru diteruskan ke rekening penjual setelah Anda
-                      mengonfirmasi barang diterima dengan baik.
+                      Your funds are safely held in SocMark Escrow and only released
+                      to the seller after you confirm your order has arrived in good condition.
                     </p>
                   </div>
                 </div>
@@ -680,6 +679,18 @@ export default function CheckoutPage() {
                                   <h5>{item.itemTitle}</h5>
                                   <span>
                                     Qty: {item.quantity} × {formatUSD(item.unitPrice)}
+                                    {item.isNegotiatedPrice &&
+                                      typeof item.listUnitPrice === "number" && (
+                                        <>
+                                          {" "}
+                                          <s style={{ color: "#94a3b8" }}>
+                                            {formatUSD(item.listUnitPrice)}
+                                          </s>{" "}
+                                          <strong style={{ color: "#047857" }}>
+                                            (Offer Price)
+                                          </strong>
+                                        </>
+                                      )}
                                     {item.variantTitle ? ` (${item.variantTitle})` : ""}
                                   </span>
                                 </div>

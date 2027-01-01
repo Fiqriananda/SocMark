@@ -173,7 +173,7 @@ async function main() {
     },
   });
 
-  await prisma.shop.upsert({
+  const superShop = await prisma.shop.upsert({
     where: { ownerId: superUser.id },
     update: {
       shopName: 'Super SocMark Store',
@@ -189,9 +189,10 @@ async function main() {
     },
   });
 
-  console.log('4/4 Seeding demo products with valid images and variants...');
+  console.log('4/5 Seeding demo products with valid images and variants...');
   const demoProducts = [
     {
+      shopId: shop.id,
       slug: 'mono-minimal-smartwatch',
       title: 'Mono Minimalist Smartwatch',
       description:
@@ -206,6 +207,7 @@ async function main() {
       ],
     },
     {
+      shopId: shop.id,
       slug: 'studio-one-wireless-headphones',
       title: 'Studio One Wireless Headphones',
       description:
@@ -220,6 +222,7 @@ async function main() {
       ],
     },
     {
+      shopId: shop.id,
       slug: 'aster-mini-instant-camera',
       title: 'Aster Mini Instant Camera',
       description:
@@ -234,6 +237,7 @@ async function main() {
       ],
     },
     {
+      shopId: shop.id,
       slug: 'cloud-knit-everyday-cardigan',
       title: 'Cloud Knit Everyday Cardigan',
       description:
@@ -247,15 +251,34 @@ async function main() {
         { sku: 'CLOUD-KNIT-L', variantName: 'Oat / L', priceAdjustment: 4, inventoryQuantity: 7 },
       ],
     },
+    {
+      shopId: superShop.id,
+      slug: 'aero-everyday-runner-sneakers',
+      title: 'Aero Everyday Runner Sneakers',
+      description:
+        'Breathable knit everyday sneakers with lightweight cushioned sole built for daily city commuting.',
+      basePrice: 95.0,
+      categoryId: fashion.id,
+      imageUrl:
+        'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=1200&q=85',
+      variants: [
+        { sku: 'AERO-RUN-42', variantName: 'Crimson / 42', priceAdjustment: 0, inventoryQuantity: 14 },
+        { sku: 'AERO-RUN-43', variantName: 'Crimson / 43', priceAdjustment: 0, inventoryQuantity: 10 },
+      ],
+    },
   ];
 
+  const seededProducts = new Map<string, string>();
   for (const item of demoProducts) {
     const existing = await prisma.product.findFirst({ where: { slug: item.slug } });
-    if (existing) continue;
+    if (existing) {
+      seededProducts.set(item.slug, existing.id);
+      continue;
+    }
 
-    await prisma.product.create({
+    const created = await prisma.product.create({
       data: {
-        shopId: shop.id,
+        shopId: item.shopId,
         categoryId: item.categoryId,
         title: item.title,
         slug: item.slug,
@@ -279,6 +302,69 @@ async function main() {
         },
       },
     });
+    seededProducts.set(item.slug, created.id);
+  }
+
+  console.log('5/5 Seeding demo shoppable feed posts...');
+  const demoPosts = [
+    {
+      userId: superUser.id,
+      caption: 'Minimalist daily carry setup with crisp audio and watch essentials #socmark #tech #creator',
+      mediaUrl: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=1200&q=85',
+      tags: [
+        { slug: 'mono-minimal-smartwatch', x: 52, y: 48 },
+        { slug: 'studio-one-wireless-headphones', x: 28, y: 66 },
+      ],
+    },
+    {
+      userId: merchantUser.id,
+      caption: 'Weekend film photography & cozy layers straight from Sunday Supply #ootd #fashion #socmark',
+      mediaUrl: 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?auto=format&fit=crop&w=1200&q=85',
+      tags: [
+        { slug: 'aster-mini-instant-camera', x: 50, y: 52 },
+        { slug: 'cloud-knit-everyday-cardigan', x: 72, y: 62 },
+      ],
+    },
+    {
+      userId: superUser.id,
+      caption: 'Fresh Crimson Aero Runner drop now available with SocMark Escrow protection #streetwear #haul #store',
+      mediaUrl: 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=1200&q=85',
+      tags: [{ slug: 'aero-everyday-runner-sneakers', x: 56, y: 54 }],
+    },
+  ];
+
+  for (const postItem of demoPosts) {
+    const existingPost = await prisma.post.findFirst({
+      where: { userId: postItem.userId, mediaUrl: postItem.mediaUrl },
+    });
+    if (existingPost) continue;
+
+    const createdPost = await prisma.post.create({
+      data: {
+        userId: postItem.userId,
+        caption: postItem.caption,
+        mediaType: 'IMAGE',
+        mediaUrl: postItem.mediaUrl,
+        thumbnailUrl: postItem.mediaUrl,
+        status: 'READY',
+      },
+    });
+
+    const validTags = postItem.tags
+      .map((tag) => ({ ...tag, productId: seededProducts.get(tag.slug) }))
+      .filter((tag): tag is { slug: string; x: number; y: number; productId: string } => Boolean(tag.productId));
+
+    if (validTags.length > 0) {
+      await prisma.postProductTag.createMany({
+        data: validTags.map((tag) => ({
+          postId: createdPost.id,
+          productId: tag.productId,
+          creatorId: postItem.userId,
+          coordinateX: tag.x,
+          coordinateY: tag.y,
+        })),
+      });
+    }
   }
 
   console.log('Seed completed successfully.');

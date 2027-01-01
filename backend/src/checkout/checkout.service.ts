@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { isUUID } from 'class-validator';
-import { OrderStatus, PaymentStatus, ProductStatus } from '../generated/prisma/enums.js';
+import { OfferStatus, OrderStatus, PaymentStatus, ProductStatus } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CheckoutPreviewDto } from './dto/checkout-preview.dto.js';
 import { CreateCheckoutDto } from './dto/create-checkout.dto.js';
@@ -137,6 +137,12 @@ export class CheckoutService {
           itemTitle: i.itemTitle,
           variantTitle: i.variantTitle,
           unitPrice: fromCents(i.unitPriceCents),
+          ...(i.isNegotiatedPrice
+            ? {
+                listUnitPrice: fromCents(i.listUnitPriceCents),
+                isNegotiatedPrice: true,
+              }
+            : {}),
           quantity: i.quantity,
           totalPrice: fromCents(i.totalPriceCents),
           imageUrl: i.imageUrl,
@@ -226,6 +232,17 @@ export class CheckoutService {
         await tx.cartItem.deleteMany({ where: { userId, OR: prepared.explicitPairsToClear } });
       }
 
+      const txMessage = (tx as Partial<PrismaService>).message;
+      if (prepared.consumedOfferMessageIds.length > 0 && txMessage?.updateMany) {
+        await txMessage.updateMany({
+          where: {
+            id: { in: prepared.consumedOfferMessageIds },
+            offerStatus: OfferStatus.accepted,
+          },
+          data: { offerStatus: OfferStatus.expired },
+        });
+      }
+
       return { orderCount: orders.length, paymentMethod: dto.paymentMethod, courier: prepared.courier, totalAmount: fromCents(grandTotalCents), orders };
     });
   }
@@ -273,17 +290,26 @@ export class CheckoutService {
   }
 
   private async prepareCheckout(
-    db: Pick<PrismaService, 'cartItem' | 'product'>,
+    db: Pick<PrismaService, 'cartItem' | 'product'> & Partial<Pick<PrismaService, 'message'>>,
     userId: string,
     options: { courier: CheckoutCourier; items?: CheckoutItemInputDto[]; cartItemIds?: string[] },
   ) {
     const courierConfig = COURIER_CONFIG[options.courier];
     const { lines, cartItemIdsToClear, explicitPairsToClear } = await this.loadNormalizedLines(db, userId, options);
+    const acceptedOffers = await this.findAcceptedOffersByProduct(
+      db,
+      userId,
+      lines.map(({ product }) => ({
+        productId: product.id,
+        sellerId: product.shop?.ownerId ?? null,
+      })),
+    );
+    const consumedOfferMessageIds = new Set<string>();
 
     const shopMap = new Map<string, {
       shopId: string; shopName: string; shopSlug: string; itemCount: number; subtotalCents: number;
       shippingFeeCents: number; platformFeeCents: number;
-      items: Array<{ productId: string; variantId: string | null; itemTitle: string; variantTitle: string | null; unitPriceCents: number; quantity: number; totalPriceCents: number; imageUrl: string | null }>;
+      items: Array<{ productId: string; variantId: string | null; itemTitle: string; variantTitle: string | null; unitPriceCents: number; listUnitPriceCents: number; isNegotiatedPrice: boolean; quantity: number; totalPriceCents: number; imageUrl: string | null }>;
     }>();
     const variantDemandMap = new Map<string, { variantId: string; label: string; available: number; requested: number }>();
 
@@ -305,7 +331,11 @@ export class CheckoutService {
         variantDemandMap.set(variant.id, { variantId: variant.id, label: `"${product.title}" (${variant.variantName})`, available: variant.inventoryQuantity, requested });
       }
 
-      const unitPriceCents = toCents(Number(product.basePrice) + Number(variant?.priceAdjustment ?? 0));
+      const listUnitPriceCents = toCents(Number(product.basePrice) + Number(variant?.priceAdjustment ?? 0));
+      const acceptedOffer = acceptedOffers.get(product.id);
+      const unitPriceCents = acceptedOffer ? acceptedOffer.amountCents : listUnitPriceCents;
+      const isNegotiatedPrice = Boolean(acceptedOffer);
+      if (acceptedOffer) consumedOfferMessageIds.add(acceptedOffer.id);
       const totalPriceCents = unitPriceCents * quantity;
       const shopId = product.shop?.id ?? product.shopId;
       let group = shopMap.get(shopId);
@@ -320,7 +350,7 @@ export class CheckoutService {
       group.subtotalCents += totalPriceCents;
       group.items.push({
         productId: product.id, variantId: variant?.id ?? null, itemTitle: product.title, variantTitle: variant?.variantName ?? null,
-        unitPriceCents, quantity, totalPriceCents, imageUrl: product.images?.[0]?.imageUrl ?? null,
+        unitPriceCents, listUnitPriceCents, isNegotiatedPrice, quantity, totalPriceCents, imageUrl: product.images?.[0]?.imageUrl ?? null,
       });
     }
 
@@ -330,7 +360,74 @@ export class CheckoutService {
       return { ...g, taxAmountCents, totalAmountCents: netSellerPayoutCents + g.platformFeeCents + taxAmountCents, netSellerPayoutCents };
     });
 
-    return { courier: options.courier, courierLabel: courierConfig.label, groups, variantDemands: Array.from(variantDemandMap.values()), cartItemIdsToClear, explicitPairsToClear };
+    return {
+      courier: options.courier,
+      courierLabel: courierConfig.label,
+      groups,
+      variantDemands: Array.from(variantDemandMap.values()),
+      cartItemIdsToClear,
+      explicitPairsToClear,
+      consumedOfferMessageIds: Array.from(consumedOfferMessageIds),
+    };
+  }
+
+  private async findAcceptedOffersByProduct(
+    db: Partial<Pick<PrismaService, 'message'>>,
+    buyerId: string,
+    targets: Array<{ productId: string; sellerId: string | null }>,
+  ): Promise<Map<string, { id: string; amountCents: number }>> {
+    const map = new Map<string, { id: string; amountCents: number }>();
+    if (!db.message?.findMany || targets.length === 0) return map;
+
+    const sellerByProduct = new Map<string, string | null>();
+    for (const target of targets) {
+      if (!sellerByProduct.has(target.productId)) {
+        sellerByProduct.set(target.productId, target.sellerId);
+      }
+    }
+
+    const offers = await db.message.findMany({
+      where: {
+        isOffer: true,
+        offerStatus: OfferStatus.accepted,
+        offerAmount: { not: null },
+        conversation: {
+          associatedProductId: { in: Array.from(sellerByProduct.keys()) },
+          OR: [{ participantOne: buyerId }, { participantTwo: buyerId }],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        offerAmount: true,
+        conversation: {
+          select: {
+            associatedProductId: true,
+            participantOne: true,
+            participantTwo: true,
+          },
+        },
+      },
+    });
+
+    for (const offer of offers) {
+      const productId = offer.conversation.associatedProductId;
+      if (!productId || map.has(productId)) continue;
+      const sellerId = sellerByProduct.get(productId);
+      if (
+        sellerId &&
+        offer.conversation.participantOne !== sellerId &&
+        offer.conversation.participantTwo !== sellerId
+      ) {
+        continue;
+      }
+      const amountCents = toCents(Number(offer.offerAmount));
+      if (amountCents > 0) {
+        map.set(productId, { id: offer.id, amountCents });
+      }
+    }
+
+    return map;
   }
 
   private async loadNormalizedLines(

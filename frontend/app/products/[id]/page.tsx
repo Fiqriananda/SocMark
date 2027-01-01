@@ -44,6 +44,43 @@ function formatMutationError(status: number, body: { message?: string | string[]
 const infoTabs: ProductInfoTab[] = ["Overview", "Specifications", "Reviews", "Shipping"];
 const FALLBACK_IMAGE =
   "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=1200&q=80";
+const WISHLIST_STORAGE_KEY = "socmark_wishlist_products";
+
+interface StoredWishlistProduct {
+  id: string;
+  slug: string;
+  name: string;
+  price: number;
+  image: string;
+  sellerName: string;
+}
+
+function readWishlistProducts(): StoredWishlistProduct[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(WISHLIST_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is StoredWishlistProduct =>
+        Boolean(entry) &&
+        typeof entry === "object" &&
+        typeof (entry as StoredWishlistProduct).id === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeWishlistProducts(items: StoredWishlistProduct[]) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    void 0;
+  }
+}
 
 function resolveImageUrl(url?: string | null): string | null {
   const trimmed = url?.trim();
@@ -277,6 +314,20 @@ function ProductDetailView({ productId }: { productId: string }) {
     setNotFound(false);
     setReloadNonce((n) => n + 1);
   }, []);
+
+  useEffect(() => {
+    const currentId = product?.id;
+    if (!currentId) return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      const saved = readWishlistProducts();
+      setIsWishlisted(saved.some((entry) => entry.id === currentId));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [product?.id]);
 
   useEffect(() => {
     if (!toast) return;
@@ -749,10 +800,28 @@ function ProductDetailView({ productId }: { productId: string }) {
                   type="button"
                   className={`detail-wishlist-button ${isWishlisted ? "active" : ""}`}
                   onClick={() => {
-                    setIsWishlisted(!isWishlisted);
-                    setToast(
-                      isWishlisted ? "Removed from your saved items." : "Saved to your wishlist.",
-                    );
+                    if (!product) return;
+                    const existing = readWishlistProducts();
+                    if (isWishlisted) {
+                      writeWishlistProducts(existing.filter((entry) => entry.id !== product.id));
+                      setIsWishlisted(false);
+                      setToast("Removed from your wishlist.");
+                    } else {
+                      const nextItem: StoredWishlistProduct = {
+                        id: product.id,
+                        slug: product.slug || product.id,
+                        name: productTitle,
+                        price: selectedPrice,
+                        image: images[0] || FALLBACK_IMAGE,
+                        sellerName,
+                      };
+                      writeWishlistProducts([
+                        nextItem,
+                        ...existing.filter((entry) => entry.id !== product.id),
+                      ]);
+                      setIsWishlisted(true);
+                      setToast("Saved to your wishlist (Profil -> Tersimpan).");
+                    }
                   }}
                   aria-label={isWishlisted ? "Remove from wishlist" : "Add to wishlist"}
                   aria-pressed={isWishlisted}

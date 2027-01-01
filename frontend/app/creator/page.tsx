@@ -46,6 +46,32 @@ function formatMoney(value: number): string {
   return usd.format(Number.isFinite(value) ? value : 0);
 }
 
+type SocialPlatform = "instagram" | "tiktok" | "youtube" | "portfolio";
+
+function normalizeSocialHref(raw: string, platform: SocialPlatform): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let candidate = trimmed;
+  if (trimmed.startsWith("@")) {
+    const handle = trimmed.slice(1).trim();
+    if (!handle || /\s/.test(handle)) return null;
+    if (platform === "instagram") candidate = `https://instagram.com/${handle}`;
+    else if (platform === "tiktok") candidate = `https://tiktok.com/@${handle}`;
+    else if (platform === "youtube") candidate = `https://youtube.com/@${handle}`;
+    else return null;
+  } else if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) {
+    if (!trimmed.includes(".") || /\s/.test(trimmed)) return null;
+    candidate = `https://${trimmed}`;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 function optimizeImageUrl(src: string | null | undefined): string {
   if (!src || !src.trim()) return FALLBACK_IMAGE;
   const trimmed = src.trim();
@@ -1479,7 +1505,7 @@ function CreatorStudioInner() {
                         {recentChats.map((chat) => (
                           <Link
                             key={chat.id}
-                            href="/chat"
+                            href={`/chat?conversationId=${encodeURIComponent(chat.id)}`}
                             className="cs-chat-row"
                           >
                             <div className="cs-item-cell">
@@ -2120,58 +2146,38 @@ function CreatorStudioInner() {
                       <div className="cs-field">
                         <span className="cs-label">Tautan Kanal</span>
                         <div className="cs-social-links-list">
-                          {instagramInput.trim() && (
-                            <a
-                              href={instagramInput.trim()}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="cs-social-link-row"
-                            >
-                              <strong>Instagram</strong>
-                              <span className="cs-social-url">
-                                {instagramInput.trim()}
-                              </span>
-                            </a>
-                          )}
-                          {tiktokInput.trim() && (
-                            <a
-                              href={tiktokInput.trim()}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="cs-social-link-row"
-                            >
-                              <strong>TikTok</strong>
-                              <span className="cs-social-url">
-                                {tiktokInput.trim()}
-                              </span>
-                            </a>
-                          )}
-                          {youtubeInput.trim() && (
-                            <a
-                              href={youtubeInput.trim()}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="cs-social-link-row"
-                            >
-                              <strong>YouTube</strong>
-                              <span className="cs-social-url">
-                                {youtubeInput.trim()}
-                              </span>
-                            </a>
-                          )}
-                          {portfolioInput.trim() && (
-                            <a
-                              href={portfolioInput.trim()}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="cs-social-link-row"
-                            >
-                              <strong>Portofolio</strong>
-                              <span className="cs-social-url">
-                                {portfolioInput.trim()}
-                              </span>
-                            </a>
-                          )}
+                          {(
+                            [
+                              { label: "Instagram", raw: instagramInput, platform: "instagram" as const },
+                              { label: "TikTok", raw: tiktokInput, platform: "tiktok" as const },
+                              { label: "YouTube", raw: youtubeInput, platform: "youtube" as const },
+                              { label: "Portofolio", raw: portfolioInput, platform: "portfolio" as const },
+                            ]
+                          ).map(({ label, raw, platform }) => {
+                            const display = raw.trim();
+                            if (!display) return null;
+                            const safeHref = normalizeSocialHref(display, platform);
+                            if (!safeHref) {
+                              return (
+                                <div key={platform} className="cs-social-link-row">
+                                  <strong>{label}</strong>
+                                  <span className="cs-social-url">{display}</span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <a
+                                key={platform}
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="cs-social-link-row"
+                              >
+                                <strong>{label}</strong>
+                                <span className="cs-social-url">{display}</span>
+                              </a>
+                            );
+                          })}
                           {!instagramInput.trim() &&
                             !tiktokInput.trim() &&
                             !youtubeInput.trim() &&

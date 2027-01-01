@@ -29,14 +29,25 @@ import {
   updateMyProfile,
   type UserProfileDto,
 } from "../lib/api";
+import { fetchPostById, type FeedPost } from "../lib/feedApi";
 import FollowListModal, { type FollowModalTab } from "./FollowListModal";
 import "./profile-settings.css";
 
 const FALLBACK_AVATAR = "/images/avatar.jpg";
 const FALLBACK_COVER = "/images/cover.jpg";
 const SAVED_STORAGE_KEY = "socmark_saved";
+const WISHLIST_STORAGE_KEY = "socmark_wishlist_products";
 
-type ProfileTab = "posts" | "shop" | "about" | "settings";
+interface StoredWishlistProduct {
+  id: string;
+  slug: string;
+  name: string;
+  price: number;
+  image: string;
+  sellerName: string;
+}
+
+type ProfileTab = "posts" | "shop" | "saved" | "about" | "settings";
 
 function formatPostDate(iso: string): string {
   const d = new Date(iso);
@@ -60,8 +71,9 @@ function ProfilePageInner() {
   } = useAuth();
   const searchParams = useSearchParams();
   const usernameParam = searchParams.get("username")?.trim() || null;
-  const wantsSettings =
-    searchParams.get("edit") === "1" || searchParams.get("tab") === "settings";
+  const tabParam = searchParams.get("tab");
+  const wantsSettings = searchParams.get("edit") === "1" || tabParam === "settings";
+  const wantsSaved = tabParam === "saved";
 
   const [profile, setProfile] = useState<UserProfileDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -69,7 +81,7 @@ function ProfilePageInner() {
   const [reloadTick, setReloadTick] = useState(0);
 
   const [activeTab, setActiveTab] = useState<ProfileTab>(
-    wantsSettings ? "settings" : "posts",
+    wantsSettings ? "settings" : wantsSaved ? "saved" : "posts",
   );
   const [sortBy, setSortBy] = useState<"popular" | "recent" | "liked">(
     "popular",
@@ -82,7 +94,11 @@ function ProfilePageInner() {
   const [editCoverUrl, setEditCoverUrl] = useState("");
   const [editError, setEditError] = useState("");
   const [isSavingProfile, setIsSavingProfile] = useState(false);
-  const [savedPostsCount, setSavedPostsCount] = useState(0);
+  const [savedPostIds, setSavedPostIds] = useState<string[]>([]);
+  const [savedPosts, setSavedPosts] = useState<FeedPost[]>([]);
+  const [loadingSavedPosts, setLoadingSavedPosts] = useState(false);
+  const [wishlistItems, setWishlistItems] = useState<StoredWishlistProduct[]>([]);
+  const savedPostsCount = savedPostIds.length;
   const [followModalTab, setFollowModalTab] = useState<FollowModalTab | null>(
     null,
   );
@@ -115,21 +131,68 @@ function ProfilePageInner() {
     Promise.resolve().then(() => {
       if (cancelled) return;
       try {
-        const raw = localStorage.getItem(SAVED_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as unknown[];
-          setSavedPostsCount(Array.isArray(parsed) ? parsed.length : 0);
+        const rawPosts = localStorage.getItem(SAVED_STORAGE_KEY);
+        if (rawPosts) {
+          const parsed = JSON.parse(rawPosts) as unknown[];
+          setSavedPostIds(Array.isArray(parsed) ? parsed.map(String) : []);
         } else {
-          setSavedPostsCount(0);
+          setSavedPostIds([]);
         }
       } catch {
-        setSavedPostsCount(0);
+        setSavedPostIds([]);
+      }
+      try {
+        const rawWishlist = localStorage.getItem(WISHLIST_STORAGE_KEY);
+        if (rawWishlist) {
+          const parsed = JSON.parse(rawWishlist) as unknown[];
+          setWishlistItems(
+            Array.isArray(parsed)
+              ? parsed.filter(
+                  (entry): entry is StoredWishlistProduct =>
+                    Boolean(entry) &&
+                    typeof entry === "object" &&
+                    typeof (entry as StoredWishlistProduct).id === "string",
+                )
+              : [],
+          );
+        } else {
+          setWishlistItems([]);
+        }
+      } catch {
+        setWishlistItems([]);
       }
     });
     return () => {
       cancelled = true;
     };
   }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== "saved" || savedPostIds.length === 0) {
+      Promise.resolve().then(() => setSavedPosts([]));
+      return;
+    }
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) setLoadingSavedPosts(true);
+    });
+    void Promise.allSettled(savedPostIds.map((id) => fetchPostById(id))).then(
+      (results) => {
+        if (cancelled) return;
+        const resolved = results
+          .filter(
+            (res): res is PromiseFulfilledResult<FeedPost> =>
+              res.status === "fulfilled",
+          )
+          .map((res) => res.value);
+        setSavedPosts(resolved);
+        setLoadingSavedPosts(false);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, savedPostIds]);
 
   const currentUsername = user?.username ?? null;
 
@@ -173,6 +236,8 @@ function ProfilePageInner() {
           data.isOwnProfile || (Boolean(user) && user?.id === data.id);
         if (wantsSettings && own) {
           setActiveTab("settings");
+        } else if (wantsSaved && own) {
+          setActiveTab("saved");
         }
       } catch (err) {
         if (cancelled) return;
@@ -191,7 +256,7 @@ function ProfilePageInner() {
     return () => {
       cancelled = true;
     };
-  }, [authStatus, usernameParam, currentUsername, reloadTick, wantsSettings, user]);
+  }, [authStatus, usernameParam, currentUsername, reloadTick, wantsSettings, wantsSaved, user]);
 
   const openSettingsTab = () => {
     if (!profile) return;
@@ -335,11 +400,41 @@ function ProfilePageInner() {
   const handleClearSaved = () => {
     try {
       localStorage.removeItem(SAVED_STORAGE_KEY);
-      setSavedPostsCount(0);
-      setFeedback("Semua postingan tersimpan telah dibersihkan.");
+      localStorage.removeItem(WISHLIST_STORAGE_KEY);
+      setSavedPostIds([]);
+      setSavedPosts([]);
+      setWishlistItems([]);
+      setFeedback("Semua postingan & wishlist tersimpan telah dibersihkan.");
     } catch {
       setFeedback("Gagal membersihkan daftar simpanan.");
     }
+  };
+
+  const handleRemoveWishlistItem = (productId: string) => {
+    setWishlistItems((prev) => {
+      const next = prev.filter((item) => item.id !== productId);
+      try {
+        localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        void 0;
+      }
+      return next;
+    });
+    setFeedback("Produk dihapus dari wishlist.");
+  };
+
+  const handleRemoveSavedPost = (postId: string) => {
+    setSavedPostIds((prev) => {
+      const next = prev.filter((id) => id !== postId);
+      try {
+        localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        void 0;
+      }
+      return next;
+    });
+    setSavedPosts((prev) => prev.filter((post) => post.id !== postId));
+    setFeedback("Postingan dihapus dari daftar tersimpan.");
   };
 
   const sortedPosts = useMemo(() => {
@@ -548,7 +643,7 @@ function ProfilePageInner() {
                         <circle cx="12" cy="12" r="3" />
                         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                       </svg>
-                      <span>Edit Profil &amp; Pengaturan</span>
+                      <span>Edit Profile &amp; Settings</span>
                     </button>
                     {availableRoles.includes("creator") && (
                       <Link
@@ -684,12 +779,22 @@ function ProfilePageInner() {
                 <div className="tab-vertical-divider" aria-hidden="true" />
                 <button
                   type="button"
+                  className={`tab-item ${activeTab === "saved" ? "active" : ""}`}
+                  role="tab"
+                  aria-selected={activeTab === "saved"}
+                  onClick={() => setActiveTab("saved")}
+                >
+                  Tersimpan ({savedPostsCount + wishlistItems.length})
+                </button>
+                <div className="tab-vertical-divider" aria-hidden="true" />
+                <button
+                  type="button"
                   className={`tab-item ${activeTab === "settings" ? "active" : ""}`}
                   role="tab"
                   aria-selected={activeTab === "settings"}
                   onClick={() => setActiveTab("settings")}
                 >
-                  Pengaturan
+                  Settings
                 </button>
               </>
             )}
@@ -888,6 +993,148 @@ function ProfilePageInner() {
               <div className="text-xs text-slate-400">
                 Bergabung sejak {formatPostDate(profile.createdAt)}
               </div>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "saved" && isOwnProfile && (
+          <section className="py-6 space-y-8" aria-label="Koleksi Tersimpan">
+            <div>
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 className="text-base font-bold text-slate-900">
+                  Produk Wishlist ({wishlistItems.length})
+                </h2>
+                <Link
+                  href="/products"
+                  className="text-xs font-semibold text-[#ea580c] hover:underline"
+                >
+                  Jelajahi Katalog
+                </Link>
+              </div>
+              {wishlistItems.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+                  Belum ada produk di wishlist. Ketuk ikon hati pada halaman detail produk untuk menyimpannya di sini.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {wishlistItems.map((item) => (
+                    <article
+                      key={item.id}
+                      className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs flex flex-col"
+                    >
+                      <Link
+                        href={`/products/${encodeURIComponent(item.slug || item.id)}`}
+                        className="block aspect-[4/3] w-full overflow-hidden bg-slate-100"
+                      >
+                        <SafeMediaImage
+                          src={item.image}
+                          alt={item.name}
+                          className="h-full w-full object-cover"
+                          fallbackLabel={item.name}
+                        />
+                      </Link>
+                      <div className="p-4 flex flex-1 flex-col justify-between gap-3">
+                        <div>
+                          <p className="text-xs text-slate-500">{item.sellerName}</p>
+                          <Link
+                            href={`/products/${encodeURIComponent(item.slug || item.id)}`}
+                            className="mt-0.5 block text-sm font-bold text-slate-900 hover:text-[#ea580c]"
+                          >
+                            {item.name}
+                          </Link>
+                          <p className="mt-1 text-sm font-extrabold text-slate-900">
+                            ${item.price.toFixed(2)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Link
+                            href={`/products/${encodeURIComponent(item.slug || item.id)}`}
+                            className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl bg-[#ea580c] px-3 text-xs font-bold text-white hover:bg-[#c2410c]"
+                          >
+                            Lihat Produk
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveWishlistItem(item.id)}
+                            className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 className="text-base font-bold text-slate-900">
+                  Postingan Tersimpan ({savedPostsCount})
+                </h2>
+                <Link
+                  href="/feed"
+                  className="text-xs font-semibold text-[#ea580c] hover:underline"
+                >
+                  Buka Feed
+                </Link>
+              </div>
+              {loadingSavedPosts ? (
+                <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                  Memuat postingan tersimpan...
+                </div>
+              ) : savedPosts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+                  Belum ada postingan tersimpan. Ketuk ikon bookmark di Feed untuk menyimpan inspirasi.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {savedPosts.map((post) => (
+                    <article
+                      key={post.id}
+                      className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs flex flex-col"
+                    >
+                      <Link
+                        href={`/posts/${encodeURIComponent(post.id)}`}
+                        className="block aspect-[4/3] w-full overflow-hidden bg-slate-100"
+                      >
+                        <SafeMediaImage
+                          src={post.thumbnailUrl || post.mediaUrl}
+                          alt={post.caption || "Saved post"}
+                          className="h-full w-full object-cover"
+                          fallbackLabel={post.caption || "Post"}
+                        />
+                      </Link>
+                      <div className="p-4 flex flex-1 flex-col justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-500">
+                            @{post.author.username}
+                          </p>
+                          <p className="mt-1 line-clamp-2 text-sm text-slate-800">
+                            {post.caption || "Postingan tersimpan"}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Link
+                            href={`/posts/${encodeURIComponent(post.id)}`}
+                            className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-xl bg-slate-900 px-3 text-xs font-bold text-white hover:bg-slate-800"
+                          >
+                            Buka Post
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSavedPost(post.id)}
+                            className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -1101,19 +1348,28 @@ function ProfilePageInner() {
                 <div>
                   <div className="ps-setting-row">
                     <div>
-                      <span className="ps-setting-label">Postingan Tersimpan</span>
+                      <span className="ps-setting-label">Koleksi Tersimpan &amp; Wishlist</span>
                       <span className="ps-setting-desc">
-                        {savedPostsCount} postingan tersimpan di browser ini.
+                        {savedPostsCount} postingan tersimpan · {wishlistItems.length} produk wishlist di browser ini.
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="ps-btn-outline"
-                      disabled={savedPostsCount === 0}
-                      onClick={handleClearSaved}
-                    >
-                      Bersihkan
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="ps-btn-outline"
+                        onClick={() => setActiveTab("saved")}
+                      >
+                        Lihat
+                      </button>
+                      <button
+                        type="button"
+                        className="ps-btn-outline"
+                        disabled={savedPostsCount === 0 && wishlistItems.length === 0}
+                        onClick={handleClearSaved}
+                      >
+                        Bersihkan
+                      </button>
+                    </div>
                   </div>
 
                   <div className="ps-setting-row">

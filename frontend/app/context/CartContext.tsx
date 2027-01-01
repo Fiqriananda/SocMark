@@ -19,6 +19,8 @@ export interface CartItem {
   productId: string;
   title: string;
   unitPrice: number;
+  listUnitPrice?: number;
+  isNegotiatedPrice?: boolean;
   lineTotal: number;
   image: string;
   shopId: string;
@@ -88,6 +90,8 @@ interface ApiCartItem {
   variantName: string | null;
   quantity: number;
   unitPrice: number;
+  listUnitPrice?: number;
+  isNegotiatedPrice?: boolean;
   lineTotal: number;
   inventoryQuantity: number | null;
   isAvailable: boolean;
@@ -159,6 +163,8 @@ function itemsFromApi(response: ApiCartResponse): CartItem[] {
       productId: item.productId,
       title: item.name,
       unitPrice: item.unitPrice,
+      listUnitPrice: item.listUnitPrice,
+      isNegotiatedPrice: item.isNegotiatedPrice,
       lineTotal: item.lineTotal,
       image: item.thumbnail,
       shopId: shop.shopId,

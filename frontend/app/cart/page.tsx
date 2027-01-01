@@ -454,6 +454,38 @@ export default function CartPage() {
                             <div className="item-price-row">
                               <span className="unit-price">
                                 {currency.format(item.unitPrice)}
+                                {item.isNegotiatedPrice && (
+                                  <>
+                                    {typeof item.listUnitPrice === "number" && (
+                                      <span
+                                        style={{
+                                          marginLeft: "0.45rem",
+                                          fontSize: "0.78rem",
+                                          color: "#94a3b8",
+                                          textDecoration: "line-through",
+                                          fontWeight: 500,
+                                        }}
+                                      >
+                                        {currency.format(item.listUnitPrice)}
+                                      </span>
+                                    )}
+                                    <span
+                                      style={{
+                                        marginLeft: "0.45rem",
+                                        fontSize: "0.7rem",
+                                        fontWeight: 700,
+                                        color: "#047857",
+                                        background: "#ecfdf5",
+                                        border: "1px solid #a7f3d0",
+                                        borderRadius: "999px",
+                                        padding: "0.12rem 0.45rem",
+                                        verticalAlign: "middle",
+                                      }}
+                                    >
+                                      Offer Price
+                                    </span>
+                                  </>
+                                )}
                               </span>
                               <div
                                 className="quantity-controller"
@@ -596,20 +628,20 @@ export default function CartPage() {
             </div>
             <h2>
               {isGuest
-                ? "Masuk untuk Melihat Keranjang"
-                : "Keranjang Belanja Masih Kosong"}
+                ? "Sign in to View Your Cart"
+                : "Your Shopping Cart is Empty"}
             </h2>
             <p>
               {isGuest
-                ? "Keranjang Anda tersimpan di akun SocMark. Masuk untuk melihat dan mengelola belanjaan Anda."
-                : "Jelajahi video tren terbaru atau cari barang favorit Anda sekarang!"}
+                ? "Your cart is saved to your SocMark account. Sign in to view and manage your items."
+                : "Explore trending shoppable posts or browse the product catalog to start shopping."}
             </p>
             <button
               type="button"
               className="btn-explore"
               onClick={() => router.push(isGuest ? "/login?next=/cart" : "/products")}
             >
-              {isGuest ? "Masuk" : "Jelajahi Produk"}
+              {isGuest ? "Sign In" : "Explore Products"}
             </button>
           </section>
         </div>
